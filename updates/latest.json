@@ -1,9 +1,9 @@
 {
-  "versionCode": 10901,
-  "versionName": "1.9.1",
-  "tag": "v1.9.1",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.1/Coda-TV-C3-1.9.1.apk",
-  "sha256": "a2d247922a7460b25d1d0e00eb9e406b8d11aee75a1fd8beec57a6c52a5749c1",
-  "sizeBytes": 5721214,
-  "notes": "1. 开屏动画升级为高级流动极光蓝紫渐变背景（3 团流光呼吸漂移，告别灰暗底色）\n2. 桌面应用图标恢复原图雾蓝灰完整纯色渐变底（无水印、无透明缺角）"
+  "versionCode": 10902,
+  "versionName": "1.9.2",
+  "tag": "v1.9.2",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.2/Coda-TV-C3-1.9.2.apk",
+  "sha256": "5cd8cc339632234b80c3c22f359d9aeb750cbcc8700af6971580bf7f5768b3c4",
+  "sizeBytes": 5725310,
+  "notes": "1. 重做大眼橙 TV 桌面横幅图标（tv_banner.png）：去掉右侧文字，改为原图同款雾蓝灰纯净渐变满底 + 大号暖白浮雕孤屿图标居中"
 }
