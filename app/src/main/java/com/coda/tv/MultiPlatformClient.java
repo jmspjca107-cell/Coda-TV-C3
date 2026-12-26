@@ -77,6 +77,7 @@ final class MultiPlatformClient {
     private static final String KEY_QISHUI_IID = "qishui_iid";
     private static final String KEY_QISHUI_PORTRAIT = "qishui_portrait";
     private static final String KEY_SOURCE_MODE = "source_mode";
+    private static final String KEY_STARTUP_PAGE = "startup_page";
     private static final String KEY_QUALITY = "quality_tier";
     private static final String KEY_AMLL_ENABLED = "amll_enabled";
     private static final String KEY_CUSTOM_SOURCE_URL = "custom_source_url";
@@ -255,6 +256,14 @@ final class MultiPlatformClient {
 
     void setSourceMode(Models.SourceMode mode) {
         prefs.edit().putString(KEY_SOURCE_MODE, mode.id).apply();
+    }
+
+    Models.StartupPage getStartupPage() {
+        return Models.StartupPage.fromId(prefs.getString(KEY_STARTUP_PAGE, Models.StartupPage.HOME.id));
+    }
+
+    void setStartupPage(Models.StartupPage page) {
+        prefs.edit().putString(KEY_STARTUP_PAGE, page.id).apply();
     }
 
     Models.QualityTier getPreferredQuality() {

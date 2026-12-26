@@ -57,6 +57,7 @@ final class CodaTvView extends View {
         void onLogoutChannel(Models.LoginChannel channel);
         void onRefreshUserPlaylists();
         void onPickLocalAudio();
+        void onCycleStartupPage();
         void onCycleSourceMode();
         void onCycleQuality();
         void onToggleAmll();
@@ -146,6 +147,7 @@ final class CodaTvView extends View {
     private final Rect tmpSrcRect = new Rect();
     private final Path clipPath = new Path();
     private final Path rippleClipPath = new Path();
+    private final Path orbitLensPath = new Path();
     private final float[] tmpMotion3 = new float[3];
 
     // ---- v1.7 Fluid Motion Engine State ----
@@ -155,9 +157,10 @@ final class CodaTvView extends View {
     private long splashStartMs = -1L;
     private boolean splashDone = false;
 
-    // Collapsible / Expandable Sidebar + Centered Floating Island ("环岛居中")
+    // Collapsible / Expandable Sidebar + 06 环轨居中 (Circular Orbital Track Centered)
     private final MotionKit.Spring1D sidebarExpandSpring = new MotionKit.Spring1D(260f, 25f, 0.004f);
-    private final MotionKit.Spring1D sidebarIslandSpring = new MotionKit.Spring1D(265f, 20.5f, 0.004f); // ~8% single crisp bounce
+    private final MotionKit.Spring1D sidebarIslandSpring = new MotionKit.Spring1D(285f, 21.5f, 0.004f);
+    private float sidebarOrbitTarget = NAV_HOME;
     private final MotionKit.Spring1D miniSliderExpandSpring = new MotionKit.Spring1D(320f, 24f, 0.004f);
     private final MotionKit.Spring1D npSliderExpandSpring = new MotionKit.Spring1D(320f, 24f, 0.004f);
     private final MotionKit.ElasticPill statsDayPill = new MotionKit.ElasticPill(340f, 22f);
@@ -851,12 +854,16 @@ final class CodaTvView extends View {
     private boolean stepAllMotion(long now, float dt) {
         boolean active = false;
 
-        // Collapsible Sidebar + Centered Island ("环岛居中") + Soundwave Sliders
+        // Collapsible Sidebar + 06 环轨居中 (Circular Orbital Track) + Soundwave Sliders
         sidebarExpandSpring.setTarget(focusZone == FocusZone.SIDEBAR ? 1f : 0f);
         if (sidebarExpandSpring.step(dt)) active = true;
 
-        float targetIslandIdx = (focusZone == FocusZone.SIDEBAR) ? sidebarFocus : activeTab;
-        sidebarIslandSpring.setTarget(targetIslandIdx);
+        int desiredSidebarIdx = (focusZone == FocusZone.SIDEBAR) ? sidebarFocus : activeTab;
+        float orbitDelta = wrapShortest(desiredSidebarIdx - sidebarOrbitTarget, SIDEBAR_COUNT);
+        if (Math.abs(orbitDelta) > 0.01f) {
+            sidebarOrbitTarget += orbitDelta;
+        }
+        sidebarIslandSpring.setTarget(sidebarOrbitTarget);
         if (sidebarIslandSpring.step(dt)) active = true;
 
         if (focusZone != FocusZone.MINI_BAR) {
@@ -1260,20 +1267,31 @@ final class CodaTvView extends View {
         canvas.restore();
     }
 
+    private static float wrapShortest(float diff, int count) {
+        float half = count * 0.5f;
+        float d = diff % count;
+        if (d > half) d -= count;
+        if (d < -half) d += count;
+        return d;
+    }
+
     /**
-     * Collapsible / Expandable Sidebar (inspired by Video 3 映集TV) + Centered Floating Island ("环岛居中"):
-     * - Collapsed (expand=0): sleek 88px floating icon rail showing Coda emblem + centered glowing island icon + account dot.
-     * - Expanded (expand=1, when sidebar focused): springs open to 276px frosted panel with soft shadow,
-     *   full labels, account badge, and centered floating island ("环岛居中") where all nav items glide
-     *   through the fixed centered vertical island with single-bounce settle!
+     * Collapsible / Expandable Sidebar (Video 3) + 1:1 "06 环轨居中" (Video 2):
+     * - Infinite circular wrap-around orbital track (symmetric items always above & below center).
+     * - Deep dark recessed capsule track with luminous frosted lavender-white center window ("环轨视窗").
+     * - Velocity-driven vertical lens stretch during transitions (capturing both outgoing & incoming icons).
+     * - Dual-layer masked contrast: light cool-gray icons on the dark track outside the lens,
+     *   deep dark ink icon + label clipped crisply inside the luminous center lens.
+     * - Micro pagination dot strip right beneath the orbital capsule.
      */
     private void drawSidebar(Canvas canvas) {
         float expand = MotionKit.clamp01(sidebarExpandSpring.value);
         float textAlpha = MotionKit.clamp01((expand - 0.25f) / 0.75f);
+        float collapsedLabelAlpha = MotionKit.clamp01(1f - expand * 2.2f);
         float left = 28f;
-        float sbWidth = 88f + (276f - 88f) * expand;
+        float sbWidth = 92f + (276f - 92f) * expand;
         float right = left + sbWidth;
-        float radius = 26f + 2f * expand;
+        float radius = 30f;
 
         // Soft drawer drop shadow when expanded over content
         if (expand > 0.05f) {
@@ -1283,78 +1301,54 @@ final class CodaTvView extends View {
             canvas.drawRoundRect(tmpRect, radius, radius, pFill);
         }
 
+        // Outer Sidebar Shell
         tmpRect.set(left, 28, right, 1052);
         pFill.setShader(null);
-        pFill.setColor(Color.argb(Math.round(212f + 26f * expand), 18, 23, 35));
+        pFill.setColor(Color.argb(Math.round(218f + 22f * expand), 16, 18, 30));
         canvas.drawRoundRect(tmpRect, radius, radius, pFill);
-        pStroke.setColor(Color.argb(Math.round(32f + 36f * expand), 255, 255, 255));
+        pStroke.setColor(Color.argb(Math.round(36f + 32f * expand), 220, 224, 255));
         pStroke.setStrokeWidth(1.5f);
         canvas.drawRoundRect(tmpRect, radius, radius, pStroke);
 
-        // Top Brand Mark (centered in rail when collapsed -> slides left with "Coda TV" label when expanded)
-        float iconX = left + (88f - 48f) * 0.5f + 4f * expand;
+        // Top Brand Mark
+        float iconX = left + (92f - 48f) * 0.5f + 2f * expand;
         if (codaIconBitmap != null) {
-            tmpRect.set(iconX, 50, iconX + 48f, 98);
+            tmpRect.set(iconX, 48, iconX + 48f, 96);
             drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 12);
         }
         if (textAlpha > 0.02f) {
             setText(30, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, textAlpha), Paint.Align.LEFT);
-            canvas.drawText("Coda", iconX + 60f, 85, tp);
-            tmpRect.set(iconX + 146f, 59, iconX + 194f, 89);
-            pFill.setColor(MotionKit.scaleAlpha(Color.rgb(34, 122, 255), textAlpha));
+            canvas.drawText("Coda", iconX + 60f, 83, tp);
+            tmpRect.set(iconX + 146f, 57, iconX + 194f, 87);
+            pFill.setColor(MotionKit.scaleAlpha(Color.rgb(112, 134, 255), textAlpha));
             canvas.drawRoundRect(tmpRect, 8, 8, pFill);
             setText(15, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, textAlpha), Paint.Align.CENTER);
-            canvas.drawText("TV", tmpRect.centerX(), 79, tp);
+            canvas.drawText("TV", tmpRect.centerX(), 77, tp);
         }
 
-        // ---- Centered Floating Island ("环岛居中") Navigation Rail (y = 132..828, center = 480) ----
-        final float islandCenterY = 480f;
-        final float itemStep = 74f;
-        final float islandH = 62f;
+        // ---- 06 环轨居中: Recessed Dark Orbital Capsule Track (y = 124..826, center = 475) ----
+        final float islandCenterY = 475f;
+        final float itemStep = 76f;
+        final float trackTop = 124f;
+        final float trackBot = 826f;
+        float trackLeft = left + 8f + 4f * expand;
+        float trackRight = right - 8f - 4f * expand;
+        float trackR = 26f;
+
+        // Recessed dark capsule track
+        tmpRect.set(trackLeft, trackTop, trackRight, trackBot);
+        pFill.setShader(new LinearGradient(
+            trackLeft, trackTop, trackRight, trackBot,
+            Color.rgb(18, 19, 30), Color.rgb(12, 13, 22), Shader.TileMode.CLAMP
+        ));
+        canvas.drawRoundRect(tmpRect, trackR, trackR, pFill);
+        pFill.setShader(null);
+        pStroke.setColor(Color.argb(46, 200, 208, 255));
+        pStroke.setStrokeWidth(1.4f);
+        canvas.drawRoundRect(tmpRect, trackR, trackR, pStroke);
+
         boolean sbFocused = (focusZone == FocusZone.SIDEBAR);
         float ps = (sbFocused && pressedItemKey.startsWith("sb:")) ? MotionKit.pressScale(frameNowMs, pressStartMs) : 1f;
-
-        // Draw fixed centered Floating Island capsule ("环岛") right at islandCenterY!
-        float islandLeft = left + 12f + 4f * expand;
-        float islandRight = right - 12f - 4f * expand;
-        float islandTop = islandCenterY - islandH * 0.5f;
-        float islandBot = islandCenterY + islandH * 0.5f;
-        float islandR = 20f;
-
-        canvas.save();
-        float icx = (islandLeft + islandRight) * 0.5f;
-        canvas.translate(icx, islandCenterY);
-        canvas.scale(ps, ps);
-        canvas.translate(-icx, -islandCenterY);
-
-        // Ambient glow shadow under centered island
-        tmpRect.set(islandLeft - 2f, islandTop + 5f, islandRight + 2f, islandBot + 8f);
-        pFill.setShader(null);
-        pFill.setColor(sbFocused ? Color.argb(105, 28, 108, 248) : Color.argb(56, 36, 118, 255));
-        canvas.drawRoundRect(tmpRect, islandR, islandR, pFill);
-
-        tmpRect.set(islandLeft, islandTop, islandRight, islandBot);
-        pFill.setAlpha(255);
-        if (sbFocused) {
-            pFill.setShader(new LinearGradient(
-                tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom,
-                Color.rgb(52, 138, 255), Color.rgb(28, 104, 240), Shader.TileMode.CLAMP
-            ));
-        } else {
-            pFill.setShader(new LinearGradient(
-                tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom,
-                Color.argb(185, 42, 122, 245), Color.argb(145, 28, 86, 198), Shader.TileMode.CLAMP
-            ));
-        }
-        canvas.drawRoundRect(tmpRect, islandR, islandR, pFill);
-        pFill.setShader(null);
-
-        pStroke.setColor(sbFocused ? Color.argb(240, 255, 255, 255) : Color.argb(115, 165, 212, 255));
-        pStroke.setStrokeWidth(sbFocused ? 2.4f : 1.5f);
-        canvas.drawRoundRect(tmpRect, islandR, islandR, pStroke);
-        canvas.restore();
-
-        // Clip and roll all 9 nav items through the fixed centered island!
         boolean anyLogged = neteaseLoggedIn || qqLoggedIn || qishuiLoggedIn;
         String[] navTitles = {
             anyLogged ? "已登多平台" : "扫码登录",
@@ -1367,32 +1361,29 @@ final class CodaTvView extends View {
             "歌单与本地",
             "音源与设置"
         };
+        String[] navShort = {"登录", "推荐", "封面", "榜单", "搜索", "喜欢", "统计", "歌单", "设置"};
         String[] navGlyphs = {"◉", "●", "❐", "◈", "⌕", "♡", "◔", "♪", "⚙"};
         float centerPos = sidebarIslandSpring.value;
+        float glyphCenterX = left + 46f + 6f * expand;
 
+        // Pass 1: Draw all circularly-wrapped items in soft cool-gray on the dark orbital track
         canvas.save();
-        canvas.clipRect(left + 4f, 126f, right - 4f, 836f);
+        canvas.clipRect(trackLeft + 2f, trackTop + 4f, trackRight - 2f, trackBot - 4f);
         for (int i = 0; i < SIDEBAR_COUNT; i++) {
-            float delta = i - centerPos;
+            float delta = wrapShortest(i - centerPos, SIDEBAR_COUNT);
             float cy = islandCenterY + delta * itemStep;
-            if (cy < 110f || cy > 852f) continue;
+            if (cy < trackTop - 30f || cy > trackBot + 30f) continue;
 
             float absD = Math.abs(delta);
-            // Smooth island-centered prominence: center item is crisp 1.0x/100%, neighbors taper gracefully!
-            float centerWeight = MotionKit.clamp01(1f - absD * 0.85f);
-            float alpha = MotionKit.clamp01(1f - absD * 0.16f);
-            // Soft edge fade near top/bottom of rail
-            if (cy < 180f) alpha *= MotionKit.clamp01((cy - 126f) / 54f);
-            else if (cy > 782f) alpha *= MotionKit.clamp01((836f - cy) / 54f);
+            float alpha = MotionKit.clamp01(1f - Math.max(0f, absD - 1.2f) * 0.24f);
+            if (cy < trackTop + 56f) alpha *= MotionKit.clamp01((cy - trackTop) / 56f);
+            else if (cy > trackBot - 56f) alpha *= MotionKit.clamp01((trackBot - cy) / 56f);
             if (alpha <= 0.02f) continue;
 
-            float scale = 0.91f + 0.09f * centerWeight;
-            if (centerWeight > 0.6f && ps != 1f) scale *= ps;
-
-            float glyphCenterX = left + 44f + 8f * expand;
-            int idleIcon = (i == NAV_ACCOUNT && anyLogged) ? Color.rgb(66, 214, 130) : Color.argb(190, 198, 212, 234);
-            int iconColor = MotionKit.scaleAlpha(MotionKit.lerpColor(idleIcon, Color.WHITE, centerWeight), alpha);
-            int textColor = MotionKit.scaleAlpha(MotionKit.lerpColor(Color.argb(200, 206, 218, 238), Color.WHITE, centerWeight), alpha * textAlpha);
+            float scale = 0.88f + 0.12f * MotionKit.clamp01(1f - absD * 0.32f);
+            int idleIcon = (i == NAV_ACCOUNT && anyLogged) ? Color.rgb(92, 224, 148) : Color.rgb(168, 176, 206);
+            int iconColor = MotionKit.scaleAlpha(idleIcon, alpha);
+            int textColor = MotionKit.scaleAlpha(Color.rgb(186, 196, 224), alpha * textAlpha);
 
             canvas.save();
             canvas.translate(glyphCenterX, cy);
@@ -1404,25 +1395,116 @@ final class CodaTvView extends View {
             if (i == NAV_SETTINGS && availableUpdate != null) {
                 pFill.setShader(null);
                 pFill.setColor(MotionKit.scaleAlpha(Color.rgb(66, 224, 138), alpha));
-                canvas.drawCircle(glyphCenterX + 14f, cy - 12f, 5f, pFill);
+                canvas.drawCircle(glyphCenterX + 14f, cy - 12f, 4.5f, pFill);
             }
-
             if (textAlpha > 0.02f) {
-                setText(20f, centerWeight > 0.55f ? Typeface.BOLD : Typeface.NORMAL, textColor, Paint.Align.LEFT);
-                canvas.drawText(navTitles[i], glyphCenterX + 32f, cy + 7.5f, tp);
+                setText(19f, Typeface.NORMAL, textColor, Paint.Align.LEFT);
+                canvas.drawText(navTitles[i], glyphCenterX + 32f, cy + 7f, tp);
             }
             canvas.restore();
         }
         canvas.restore();
 
-        // Bottom Account / Status Compact Card (collapses cleanly to status dot when rail is collapsed!)
+        // Pass 2: Draw the Luminous Frosted Center Window ("环轨视窗") with velocity-driven stretch!
+        float velocityStretch = Math.min(34f, Math.abs(sidebarIslandSpring.velocity) * 4.2f);
+        float baseLensH = 78f - 12f * expand; // 78px squircle when collapsed, 66px capsule when expanded
+        float lensH = baseLensH + velocityStretch * 2f;
+        float lensLeft = trackLeft + 3f;
+        float lensRight = trackRight - 3f;
+        float lensTop = islandCenterY - lensH * 0.5f;
+        float lensBot = islandCenterY + lensH * 0.5f;
+        float lensR = 22f;
+
+        canvas.save();
+        float lcx = (lensLeft + lensRight) * 0.5f;
+        canvas.translate(lcx, islandCenterY);
+        canvas.scale(ps, ps);
+        canvas.translate(-lcx, -islandCenterY);
+
+        // Soft lavender-blue ambient halo glow around center window
+        tmpRect.set(lensLeft - 4f, lensTop - 4f, lensRight + 4f, lensBot + 6f);
+        pFill.setShader(null);
+        pFill.setColor(sbFocused ? Color.argb(92, 168, 178, 255) : Color.argb(48, 146, 164, 248));
+        canvas.drawRoundRect(tmpRect, lensR + 4f, lensR + 4f, pFill);
+
+        // Luminous pastel-white / periwinkle frosted window (reset Paint alpha to 255 before Shader!)
+        tmpRect.set(lensLeft, lensTop, lensRight, lensBot);
+        pFill.setAlpha(255);
+        if (sbFocused) {
+            pFill.setShader(new LinearGradient(
+                lensLeft, lensTop, lensRight, lensBot,
+                Color.rgb(250, 248, 255), Color.rgb(218, 214, 255), Shader.TileMode.CLAMP
+            ));
+        } else {
+            pFill.setShader(new LinearGradient(
+                lensLeft, lensTop, lensRight, lensBot,
+                Color.rgb(236, 236, 252), Color.rgb(200, 206, 248), Shader.TileMode.CLAMP
+            ));
+        }
+        canvas.drawRoundRect(tmpRect, lensR, lensR, pFill);
+        pFill.setShader(null);
+        pStroke.setColor(sbFocused ? Color.argb(245, 255, 255, 255) : Color.argb(145, 235, 240, 255));
+        pStroke.setStrokeWidth(sbFocused ? 2.2f : 1.3f);
+        canvas.drawRoundRect(tmpRect, lensR, lensR, pStroke);
+
+        // Pass 3: Clipped High-Contrast Deep Dark Ink inside the Luminous Center Window!
+        orbitLensPath.reset();
+        orbitLensPath.addRoundRect(tmpRect, lensR, lensR, Path.Direction.CW);
+        canvas.save();
+        canvas.clipPath(orbitLensPath);
+        int darkInk = Color.rgb(26, 24, 52);
+        int darkSubInk = Color.rgb(58, 54, 102);
+        for (int i = 0; i < SIDEBAR_COUNT; i++) {
+            float delta = wrapShortest(i - centerPos, SIDEBAR_COUNT);
+            if (Math.abs(delta) > 1.85f) continue;
+            float cy = islandCenterY + delta * itemStep;
+
+            // Collapsed squircle: icon slightly higher + crisp 2-char label below (1:1 06 环轨居中!)
+            // Expanded drawer: smoothly shifts to horizontal icon + full label
+            float iconY = cy + (collapsedLabelAlpha > 0.05f ? (-9f * collapsedLabelAlpha) : 0f);
+            setText(23f, Typeface.BOLD, darkInk, Paint.Align.CENTER);
+            canvas.drawText(navGlyphs[i], glyphCenterX, iconY + 8f, tp);
+
+            if (collapsedLabelAlpha > 0.05f) {
+                setText(13f, Typeface.BOLD, MotionKit.scaleAlpha(darkSubInk, collapsedLabelAlpha), Paint.Align.CENTER);
+                canvas.drawText(navShort[i], glyphCenterX, cy + 24f, tp);
+            }
+            if (textAlpha > 0.02f) {
+                setText(20f, Typeface.BOLD, MotionKit.scaleAlpha(darkInk, textAlpha), Paint.Align.LEFT);
+                canvas.drawText(navTitles[i], glyphCenterX + 32f, cy + 7.5f, tp);
+            }
+            if (i == NAV_SETTINGS && availableUpdate != null) {
+                pFill.setShader(null);
+                pFill.setColor(Color.rgb(24, 168, 92));
+                canvas.drawCircle(glyphCenterX + 14f, iconY - 11f, 4.5f, pFill);
+            }
+        }
+        canvas.restore();
+        canvas.restore();
+
+        // Micro Pagination Dots Indicator right below the Orbital Track (matching 06 环轨居中!)
+        int activeDotIdx = ((Math.round(centerPos) % SIDEBAR_COUNT) + SIDEBAR_COUNT) % SIDEBAR_COUNT;
+        float dotGap = 6.5f;
+        float dotsTotalW = (SIDEBAR_COUNT - 1) * dotGap + 12f;
+        float dotX = left + (sbWidth - dotsTotalW) * 0.5f;
+        float dotY = 846f;
+        pFill.setShader(null);
+        for (int i = 0; i < SIDEBAR_COUNT; i++) {
+            boolean act = (i == activeDotIdx);
+            float dw = act ? 13f : 4f;
+            pFill.setColor(act ? Color.rgb(226, 224, 255) : Color.argb(95, 165, 174, 210));
+            canvas.drawRoundRect(dotX, dotY - 2f, dotX + dw, dotY + 2f, 2f, 2f, pFill);
+            dotX += dw + (dotGap - 2.5f);
+        }
+
+        // Bottom Account / Status Compact Card
         if (textAlpha <= 0.05f) {
-            pFill.setColor(availableUpdate != null ? Color.rgb(66, 224, 138) : (anyLogged ? Color.rgb(66, 214, 130) : Color.rgb(122, 184, 255)));
-            canvas.drawCircle(left + sbWidth * 0.5f, 964f, 8f, pFill);
+            pFill.setColor(availableUpdate != null ? Color.rgb(66, 224, 138) : (anyLogged ? Color.rgb(66, 214, 130) : Color.rgb(168, 176, 255)));
+            canvas.drawCircle(left + sbWidth * 0.5f, 964f, 7f, pFill);
             setText(12f, Typeface.BOLD, Color.argb(150, 185, 200, 224), Paint.Align.CENTER);
             canvas.drawText("v" + appVersionText, left + sbWidth * 0.5f, 1004f, tp);
         } else {
-            tmpRect.set(left + 16f, 868f, right - 16f, 1028f);
+            tmpRect.set(left + 16f, 872f, right - 16f, 1028f);
             pFill.setColor(MotionKit.scaleAlpha(Color.argb(95, 255, 255, 255), textAlpha));
             canvas.drawRoundRect(tmpRect, 18, 18, pFill);
             pFill.setColor(MotionKit.scaleAlpha(Color.argb(215, 14, 18, 28), textAlpha));
@@ -1430,17 +1512,17 @@ final class CodaTvView extends View {
             canvas.drawRoundRect(tmpRect, 17, 17, pFill);
 
             String accStatus = (neteaseLoggedIn ? "网易✓ " : "") + (qqLoggedIn ? "QQ✓ " : "") + (qishuiLoggedIn ? "汽水✓" : "");
-            if (accStatus.trim().isEmpty()) accStatus = "未登录 · 上滑扫码";
-            setText(15, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(122, 184, 255), textAlpha), Paint.Align.LEFT);
-            canvas.drawText(ellipsize(accStatus.trim(), sbWidth - 52f), left + 32f, 902f, tp);
+            if (accStatus.trim().isEmpty()) accStatus = "未登录 · 环轨扫码";
+            setText(15, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(174, 186, 255), textAlpha), Paint.Align.LEFT);
+            canvas.drawText(ellipsize(accStatus.trim(), sbWidth - 52f), left + 32f, 906f, tp);
             setText(14, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(190, 205, 218, 238), textAlpha), Paint.Align.LEFT);
-            canvas.drawText("音质：" + client.getPreferredQuality().label, left + 32f, 932f, tp);
-            canvas.drawText("AMLL 逐字：" + (client.isAmllEnabled() ? "已开启" : "关闭"), left + 32f, 960f, tp);
+            canvas.drawText("音质：" + client.getPreferredQuality().label, left + 32f, 936f, tp);
+            canvas.drawText("AMLL 逐字：" + (client.isAmllEnabled() ? "已开启" : "关闭"), left + 32f, 964f, tp);
             setText(13, Typeface.NORMAL, MotionKit.scaleAlpha(availableUpdate != null ? Color.rgb(92, 232, 152) : Color.argb(145, 178, 194, 218), textAlpha), Paint.Align.LEFT);
             String verFooter = availableUpdate != null
                 ? ("有新版本 v" + availableUpdate.versionName + " · 去设置更新")
-                : ("v" + appVersionText + " · 环岛侧栏 · 在线更新");
-            canvas.drawText(ellipsize(verFooter, sbWidth - 52f), left + 32f, 998f, tp);
+                : ("v" + appVersionText + " · 环轨居中 · 在线更新");
+            canvas.drawText(ellipsize(verFooter, sbWidth - 52f), left + 32f, 1002f, tp);
         }
     }
 
@@ -2781,6 +2863,7 @@ final class CodaTvView extends View {
         }
         String[][] rows = {
             {"检查软件更新", updateVal, "内置多线路国内加速下载，原地覆盖升级保留全部账号与歌单"},
+            {"启动默认界面", client.getStartupPage().label, "可切换：默认主界面 / 默认歌曲详情页 / 记住上次界面"},
             {"音源优选模式", client.getSourceMode().label, "遇到 VIP/灰歌时严格按原唱匹配 B站高音质 / 酷我全曲"},
             {"期望播放音质", client.getPreferredQuality().label, "支持标准 128K / 320K / 无损 FLAC / Hi-Res"},
             {"AMLL 逐字歌词优选", client.isAmllEnabled() ? "已开启" : "已关闭", "自动优选 AMLL TTML / 网易云 YRC / QQ 同步歌词"},
@@ -2799,13 +2882,13 @@ final class CodaTvView extends View {
                 }
                 if (pass == 1 && i != focRow) continue;
 
-                float appear = sectionStagger(pageEnterMs, 30 + i * 32, 260);
+                float appear = sectionStagger(pageEnterMs, 26 + i * 28, 250);
                 if (appear <= 0.01f) continue;
                 String sKey = "set:" + i;
                 float ft = focusTracker.get(sKey, focused);
                 float ps = itemPressScale(sKey, frameNowMs);
-                float rowH = 96f;
-                float y = 144 + i * 108f + 20f * (1f - appear);
+                float rowH = 84f;
+                float y = 144 + i * 94f + 18f * (1f - appear);
                 float cx = 812f;
                 float cy = y + rowH * 0.5f;
 
@@ -2828,16 +2911,16 @@ final class CodaTvView extends View {
                 canvas.drawRoundRect(tmpRect, 18, 18, pFill);
                 if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 18, ft * appear);
 
-                setText(21, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, appear), Paint.Align.LEFT);
-                canvas.drawText(rows[i][0], 374, y + 40, tp);
+                setText(20, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, appear), Paint.Align.LEFT);
+                canvas.drawText(rows[i][0], 374, y + 36, tp);
                 int subC = MotionKit.lerpColor(Color.argb(165, 185, 202, 226), Color.argb(232, 238, 248, 255), ft);
-                setText(15, Typeface.NORMAL, MotionKit.scaleAlpha(subC, appear), Paint.Align.LEFT);
-                canvas.drawText(rows[i][2], 374, y + 72, tp);
+                setText(14, Typeface.NORMAL, MotionKit.scaleAlpha(subC, appear), Paint.Align.LEFT);
+                canvas.drawText(rows[i][2], 374, y + 64, tp);
 
                 int idleValC = (i == 0 && availableUpdate != null) ? Color.rgb(92, 236, 156) : Color.rgb(112, 184, 255);
                 int valC = MotionKit.lerpColor(idleValC, Color.WHITE, ft);
-                setText(17, Typeface.BOLD, MotionKit.scaleAlpha(valC, appear), Paint.Align.RIGHT);
-                canvas.drawText(ellipsize(rows[i][1], 440), 1248, y + 48, tp);
+                setText(16, Typeface.BOLD, MotionKit.scaleAlpha(valC, appear), Paint.Align.RIGHT);
+                canvas.drawText(ellipsize(rows[i][1], 440), 1248, y + 46, tp);
                 canvas.restore();
             }
         }
@@ -4663,12 +4746,14 @@ final class CodaTvView extends View {
 
     private boolean handleSidebarKey(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            sidebarFocus = Math.max(NAV_ACCOUNT, sidebarFocus - 1);
+            sidebarFocus = (sidebarFocus - 1 + SIDEBAR_COUNT) % SIDEBAR_COUNT;
+            sidebarOrbitTarget -= 1f;
             if (sidebarFocus != NAV_ACCOUNT) switchToTab(sidebarFocus);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            sidebarFocus = Math.min(NAV_SETTINGS, sidebarFocus + 1);
+            sidebarFocus = (sidebarFocus + 1) % SIDEBAR_COUNT;
+            sidebarOrbitTarget += 1f;
             if (sidebarFocus != NAV_ACCOUNT) switchToTab(sidebarFocus);
             return true;
         }
@@ -5350,19 +5435,20 @@ final class CodaTvView extends View {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            if (settingsIdx < 6) settingsIdx++;
+            if (settingsIdx < 7) settingsIdx++;
             else focusZone = FocusZone.MINI_BAR;
             return true;
         }
         if (isConfirm(keyCode)) {
             switch (settingsIdx) {
                 case 0: host.onCheckForUpdates(true); break;
-                case 1: host.onCycleSourceMode(); break;
-                case 2: host.onCycleQuality(); break;
-                case 3: host.onToggleAmll(); break;
-                case 4: host.onRequestCustomSourceInput(); break;
-                case 5: host.onPickLocalAudio(); break;
-                case 6: host.onRequestLoginChannel(activeLoginChannel); break;
+                case 1: host.onCycleStartupPage(); break;
+                case 2: host.onCycleSourceMode(); break;
+                case 3: host.onCycleQuality(); break;
+                case 4: host.onToggleAmll(); break;
+                case 5: host.onRequestCustomSourceInput(); break;
+                case 6: host.onPickLocalAudio(); break;
+                case 7: host.onRequestLoginChannel(activeLoginChannel); break;
             }
             return true;
         }
@@ -5533,9 +5619,10 @@ final class CodaTvView extends View {
             invalidate();
             return true;
         }
-        float sbRight = 28f + 88f + (276f - 88f) * MotionKit.clamp01(sidebarExpandSpring.value);
+        float sbRight = 28f + 92f + (276f - 92f) * MotionKit.clamp01(sidebarExpandSpring.value);
         if (lx <= sbRight + 10f) {
-            int clickedIdx = clampInt(Math.round(sidebarIslandSpring.value + (ly - 480f) / 74f), 0, SIDEBAR_COUNT - 1);
+            int rawIdx = Math.round(sidebarIslandSpring.value + (ly - 475f) / 76f);
+            int clickedIdx = ((rawIdx % SIDEBAR_COUNT) + SIDEBAR_COUNT) % SIDEBAR_COUNT;
             if (clickedIdx == NAV_ACCOUNT) host.onRequestLoginChannel(activeLoginChannel);
             else {
                 sidebarFocus = clickedIdx;

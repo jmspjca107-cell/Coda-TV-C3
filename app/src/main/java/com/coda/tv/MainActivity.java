@@ -177,8 +177,12 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         }
         tvView.setQueueState(queue, queueIndex, playMode);
         startPlayingQueueIndex(queueIndex, null, resumeMs);
-        if (snap.wasFullscreen) {
+        Models.StartupPage startupPage = client.getStartupPage();
+        if (startupPage == Models.StartupPage.NOW_PLAYING
+            || (startupPage == Models.StartupPage.REMEMBER && snap.wasFullscreen)) {
             tvView.setFullscreenNowPlaying(true);
+        } else {
+            tvView.setFullscreenNowPlaying(false);
         }
         tvView.showToast("继续播放上次音乐：" + target.name);
     }
@@ -1019,6 +1023,14 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         Models.SourceMode next = client.getSourceMode().next();
         client.setSourceMode(next);
         tvView.showToast("音源优选模式：" + next.label);
+        tvView.invalidate();
+    }
+
+    @Override
+    public void onCycleStartupPage() {
+        Models.StartupPage next = client.getStartupPage().next();
+        client.setStartupPage(next);
+        tvView.showToast("启动默认界面：" + next.label);
         tvView.invalidate();
     }
 

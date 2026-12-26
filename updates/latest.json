@@ -1,9 +1,9 @@
 {
-  "versionCode": 10800,
-  "versionName": "1.8.0",
-  "tag": "v1.8.0",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.8.0/Coda-TV-C3-1.8.0.apk",
-  "sha256": "8147cd25d26eb30b004bb74c5831a0bcab71d52aa60923b5ac3005ec37123317",
-  "sizeBytes": 5622910,
-  "notes": "1. 新增应用内一键 OTA 在线更新（设置页「检查软件更新」，内置多节点国内加速 + SHA-256 校验）\n2. 新增网易云真实听歌打卡同步与「听歌时长统计」看板页\n3. 全新「01 音浪滑块」可拖动进度条（遥控器与触屏双向拖动）\n4. 侧边栏支持自动收起/展开与「环岛居中」微弹导航\n5. 恢复 60fps 三环水波纹开屏揭幕动画"
+  "versionCode": 10801,
+  "versionName": "1.8.1",
+  "tag": "v1.8.1",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.8.1/Coda-TV-C3-1.8.1.apk",
+  "sha256": "9d5e688da7853c24f3ee261dbd78cb519d142ed28e28c830db148858e0e233cf",
+  "sizeBytes": 5627006,
+  "notes": "1. 1:1 重做「06 环轨居中」侧边栏：无限环形循环轨道 + 深色凹槽轨 + 居中透亮柔光视窗 + 滑动速度拉伸 + 视窗内外双层反色遮罩 + 底部圆点指示器\n2. 新增「启动默认界面」设置项，可在设置页自由切换：默认主界面 / 默认歌曲详情页 / 记住上次界面\n3. 优化设置页排版与 OTA 在线更新体验"
 }

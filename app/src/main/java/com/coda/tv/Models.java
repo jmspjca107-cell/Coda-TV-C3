@@ -113,6 +113,30 @@ final class Models {
         }
     }
 
+    enum StartupPage {
+        HOME("home", "默认主界面"),
+        NOW_PLAYING("now_playing", "默认歌曲详情页"),
+        REMEMBER("remember", "记住上次界面");
+
+        final String id;
+        final String label;
+
+        StartupPage(String id, String label) {
+            this.id = id;
+            this.label = label;
+        }
+
+        static StartupPage fromId(String id) {
+            for (StartupPage p : values()) if (p.id.equals(id)) return p;
+            return HOME;
+        }
+
+        StartupPage next() {
+            StartupPage[] all = values();
+            return all[(ordinal() + 1) % all.length];
+        }
+    }
+
     static final class Track {
         final String id;
         final Platform platform;
