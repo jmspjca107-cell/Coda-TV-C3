@@ -1,0 +1,9 @@
+{
+  "versionCode": 10800,
+  "versionName": "1.8.0",
+  "tag": "v1.8.0",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.8.0/Coda-TV-C3-1.8.0.apk",
+  "sha256": "8147cd25d26eb30b004bb74c5831a0bcab71d52aa60923b5ac3005ec37123317",
+  "sizeBytes": 5622910,
+  "notes": "1. 新增应用内一键 OTA 在线更新（设置页「检查软件更新」，内置多节点国内加速 + SHA-256 校验）\n2. 新增网易云真实听歌打卡同步与「听歌时长统计」看板页\n3. 全新「01 音浪滑块」可拖动进度条（遥控器与触屏双向拖动）\n4. 侧边栏支持自动收起/展开与「环岛居中」微弹导航\n5. 恢复 60fps 三环水波纹开屏揭幕动画"
+}

@@ -88,6 +88,7 @@ final class MultiPlatformClient {
     private static final String KEY_CACHE_NCM_PL = "cache_ncm_pl_v16_json";
     private static final String KEY_CACHE_QQ_PL = "cache_qq_pl_v16_json";
     private static final String KEY_CACHE_QS_PL = "cache_qs_pl_v16_json";
+    private static final String KEY_LISTENING_STATS = "listening_stats_v17_json";
 
     private static final String NETEASE = "https://music.163.com";
     private static final String NETEASE_API = NETEASE + "/api";
@@ -835,6 +836,214 @@ final class MultiPlatformClient {
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    // ---- Listening Time Statistics & NetEase Real-Play Scrobble Sync ----
+
+    synchronized void recordListeningDelta(Models.Track track, long deltaSec, boolean countNewPlay) {
+        if (track == null || (deltaSec <= 0L && !countNewPlay)) return;
+        try {
+            JSONObject root = loadStatsRoot();
+            long totalSec = root.optLong("totalSeconds", 0L) + Math.max(0L, deltaSec);
+            int totalPlays = root.optInt("totalPlays", 0) + (countNewPlay ? 1 : 0);
+            root.put("totalSeconds", totalSec);
+            root.put("totalPlays", totalPlays);
+
+            String todayKey = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+            JSONObject days = root.optJSONObject("days");
+            if (days == null) {
+                days = new JSONObject();
+                root.put("days", days);
+            }
+            JSONObject dayObj = days.optJSONObject(todayKey);
+            if (dayObj == null) {
+                dayObj = new JSONObject();
+                days.put(todayKey, dayObj);
+            }
+            dayObj.put("sec", dayObj.optLong("sec", 0L) + Math.max(0L, deltaSec));
+            if (countNewPlay) {
+                dayObj.put("plays", dayObj.optInt("plays", 0) + 1);
+                JSONArray songs = dayObj.optJSONArray("songs");
+                if (songs == null) songs = new JSONArray();
+                String entry = track.name + " - " + track.artist;
+                List<String> list = new ArrayList<>();
+                list.add(entry);
+                for (int i = 0; i < songs.length() && list.size() < 8; i++) {
+                    String s = songs.optString(i, "");
+                    if (!s.isEmpty() && !s.equals(entry)) list.add(s);
+                }
+                JSONArray updated = new JSONArray();
+                for (String s : list) updated.put(s);
+                dayObj.put("songs", updated);
+            }
+
+            if (deltaSec > 0L) {
+                JSONObject plats = root.optJSONObject("platforms");
+                if (plats == null) {
+                    plats = new JSONObject();
+                    root.put("platforms", plats);
+                }
+                String pKey = track.platform.id;
+                plats.put(pKey, plats.optLong(pKey, 0L) + deltaSec);
+            }
+
+            JSONObject tops = root.optJSONObject("topTracks");
+            if (tops == null) {
+                tops = new JSONObject();
+                root.put("topTracks", tops);
+            }
+            String tid = track.id.isEmpty() ? (track.name + "|" + track.artist) : track.id;
+            JSONObject tObj = tops.optJSONObject(tid);
+            if (tObj == null) {
+                tObj = new JSONObject();
+                tObj.put("name", track.name);
+                tObj.put("artist", track.artist);
+                tObj.put("platform", track.platform.id);
+                tops.put(tid, tObj);
+            }
+            tObj.put("plays", tObj.optInt("plays", 0) + (countNewPlay ? 1 : 0));
+            tObj.put("sec", tObj.optLong("sec", 0L) + Math.max(0L, deltaSec));
+
+            prefs.edit().putString(KEY_LISTENING_STATS, root.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private synchronized void incrementNeteaseScrobbleCount() {
+        try {
+            JSONObject root = loadStatsRoot();
+            root.put("neteaseScrobbled", root.optInt("neteaseScrobbled", 0) + 1);
+            prefs.edit().putString(KEY_LISTENING_STATS, root.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    synchronized Models.ListeningStats getListeningStats() {
+        JSONObject root = loadStatsRoot();
+        long totalSec = root.optLong("totalSeconds", 0L);
+        int totalPlays = root.optInt("totalPlays", 0);
+        int scrobbled = root.optInt("neteaseScrobbled", 0);
+        JSONObject days = root.optJSONObject("days");
+
+        List<Models.DayStat> recentDays = new ArrayList<>(7);
+        String[] weekNames = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+        SimpleDateFormat keyFmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        SimpleDateFormat dayFmt = new SimpleDateFormat("dd", Locale.US);
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -6);
+
+        long weekSec = 0L;
+        long todaySec = 0L;
+        for (int i = 0; i < 7; i++) {
+            Date d = cal.getTime();
+            String dk = keyFmt.format(d);
+            String dNum = dayFmt.format(d);
+            int dow = cal.get(java.util.Calendar.DAY_OF_WEEK) - 1;
+            String wLabel = (dow >= 0 && dow < weekNames.length) ? weekNames[dow] : "";
+            JSONObject dayObj = days == null ? null : days.optJSONObject(dk);
+            long sec = dayObj == null ? 0L : dayObj.optLong("sec", 0L);
+            int plays = dayObj == null ? 0 : dayObj.optInt("plays", 0);
+            List<String> songs = new ArrayList<>();
+            JSONArray sArr = dayObj == null ? null : dayObj.optJSONArray("songs");
+            if (sArr != null) {
+                for (int j = 0; j < sArr.length(); j++) {
+                    String s = sArr.optString(j, "").trim();
+                    if (!s.isEmpty()) songs.add(s);
+                }
+            }
+            weekSec += sec;
+            if (i == 6) todaySec = sec;
+            recentDays.add(new Models.DayStat(dk, dNum, wLabel, sec, plays, songs));
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1);
+        }
+
+        Map<String, Long> platMap = new LinkedHashMap<>();
+        JSONObject plats = root.optJSONObject("platforms");
+        if (plats != null) {
+            java.util.Iterator<String> it = plats.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                platMap.put(k, plats.optLong(k, 0L));
+            }
+        }
+
+        List<Models.TopTrackStat> topList = new ArrayList<>();
+        JSONObject tops = root.optJSONObject("topTracks");
+        if (tops != null) {
+            java.util.Iterator<String> it = tops.keys();
+            while (it.hasNext()) {
+                JSONObject o = tops.optJSONObject(it.next());
+                if (o == null) continue;
+                topList.add(new Models.TopTrackStat(
+                    o.optString("name", ""),
+                    o.optString("artist", ""),
+                    Models.Platform.fromId(o.optString("platform", "netease")),
+                    o.optInt("plays", 0),
+                    o.optLong("sec", 0L)
+                ));
+            }
+            Collections.sort(topList, (a, b) -> {
+                int c = Long.compare(b.seconds, a.seconds);
+                return c != 0 ? c : Integer.compare(b.plays, a.plays);
+            });
+            if (topList.size() > 8) topList = new ArrayList<>(topList.subList(0, 8));
+        }
+
+        return new Models.ListeningStats(totalSec, todaySec, weekSec, totalPlays, scrobbled, recentDays, platMap, topList);
+    }
+
+    private JSONObject loadStatsRoot() {
+        try {
+            String raw = prefs.getString(KEY_LISTENING_STATS, "");
+            if (raw != null && !raw.isEmpty()) return new JSONObject(raw);
+        } catch (Exception ignored) {
+        }
+        return new JSONObject();
+    }
+
+    /**
+     * Reports authentic completed / >=25s playback to NetEase Cloud Music (/api/feedback/weblog)
+     * so TV listening genuinely syncs to the user's NetEase account listen count & Lv progress.
+     */
+    void reportNeteaseScrobble(Models.Track track, long playedSec, Callback<Boolean> cb) {
+        if (track == null || playedSec < 20L || neteaseCookie().isEmpty()) {
+            if (cb != null) cb.onSuccess(false);
+            return;
+        }
+        run(cb == null ? new Callback<Boolean>() {
+            @Override public void onSuccess(Boolean value) {}
+            @Override public void onError(String message) {}
+        } : cb, () -> {
+            String ncmId = (track.platform == Models.Platform.NETEASE) ? track.platformId : findMatchingNeteaseId(track);
+            if (ncmId == null || ncmId.isEmpty()) return false;
+            long idNum = parseLongSafe(ncmId);
+            if (idNum <= 0L) return false;
+            long clampedTime = Math.max(20L, Math.min(playedSec, track.durationMs > 0 ? (track.durationMs / 1000L) : 600L));
+
+            JSONObject payload = new JSONObject();
+            payload.put("download", 0);
+            payload.put("end", "playend");
+            payload.put("id", idNum);
+            payload.put("sourceId", "");
+            payload.put("time", clampedTime);
+            payload.put("type", "song");
+            payload.put("wifi", 0);
+
+            JSONObject logEntry = new JSONObject();
+            logEntry.put("action", "play");
+            logEntry.put("json", payload);
+            JSONArray logs = new JSONArray().put(logEntry);
+
+            JSONObject res = postNetease(NETEASE_API + "/feedback/weblog", mapOf(
+                "logs", logs.toString()
+            ), true).json;
+            boolean ok = res.optInt("code", -1) == 200;
+            if (ok) {
+                incrementNeteaseScrobbleCount();
+                android.util.Log.i("CodaScrobble", "NetEase scrobble synced: " + track.name + " (" + clampedTime + "s)");
+            }
+            return ok;
+        });
     }
 
     // ---- Local Persistence (Likes / History / Local Library) ----

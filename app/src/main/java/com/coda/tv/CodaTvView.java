@@ -61,6 +61,9 @@ final class CodaTvView extends View {
         void onCycleQuality();
         void onToggleAmll();
         void onRequestCustomSourceInput();
+        void onCheckForUpdates(boolean userInitiated);
+        void onStartUpdateDownload();
+        void onCancelUpdateDownload();
         void onRequestExit();
         Bitmap lookupBitmap(String url);
         boolean isTrackLiked(Models.Track track);
@@ -75,8 +78,10 @@ final class CodaTvView extends View {
     static final int NAV_EXPLORE = 3;
     static final int NAV_SEARCH = 4;
     static final int NAV_LIKED = 5;
-    static final int NAV_MY_LIBRARY = 6;  // 歌单与本地调回原先「我的」分组位置
-    static final int NAV_SETTINGS = 7;
+    static final int NAV_STATS = 6;       // 听歌时长统计与网易云打卡同步
+    static final int NAV_MY_LIBRARY = 7;  // 歌单与本地
+    static final int NAV_SETTINGS = 8;
+    private static final int SIDEBAR_COUNT = 9;
 
     private static final String[] HOME_PL_TABS = new String[]{
         "全部推荐", "网易云", "QQ音乐", "汽水音乐"
@@ -124,7 +129,8 @@ final class CodaTvView extends View {
         NONE,
         LOGIN_QR,
         SOURCE_PICKER,
-        QUEUE_DRAWER
+        QUEUE_DRAWER,
+        UPDATE_DIALOG
     }
 
     private final Host host;
@@ -142,12 +148,41 @@ final class CodaTvView extends View {
     private final Path rippleClipPath = new Path();
     private final float[] tmpMotion3 = new float[3];
 
-    // ---- v1.6 Fluid Motion Engine State ----
-    private static final long SPLASH_HOLD_MS = 220L;
-    private static final long SPLASH_RIPPLE_MS = 680L;
-    private static final long SPLASH_TOTAL_MS = 920L;
+    // ---- v1.7 Fluid Motion Engine State ----
+    private static final long SPLASH_HOLD_MS = 460L;
+    private static final long SPLASH_RIPPLE_MS = 1040L;
+    private static final long SPLASH_TOTAL_MS = 1540L;
     private long splashStartMs = -1L;
     private boolean splashDone = false;
+
+    // Collapsible / Expandable Sidebar + Centered Floating Island ("环岛居中")
+    private final MotionKit.Spring1D sidebarExpandSpring = new MotionKit.Spring1D(260f, 25f, 0.004f);
+    private final MotionKit.Spring1D sidebarIslandSpring = new MotionKit.Spring1D(265f, 20.5f, 0.004f); // ~8% single crisp bounce
+    private final MotionKit.Spring1D miniSliderExpandSpring = new MotionKit.Spring1D(320f, 24f, 0.004f);
+    private final MotionKit.Spring1D npSliderExpandSpring = new MotionKit.Spring1D(320f, 24f, 0.004f);
+    private final MotionKit.ElasticPill statsDayPill = new MotionKit.ElasticPill(340f, 22f);
+
+    private boolean miniBarScrubbing = false;
+    private boolean touchScrubbingMini = false;
+    private boolean touchScrubbingNp = false;
+    private float touchScrubFrac = 0f;
+    private long lastScrubActionMs = 0L;
+
+    // ---- v1.8 OTA In-App Update State ----
+    private String appVersionText = "1.8.0";
+    private AppUpdater.UpdateInfo availableUpdate;
+    private boolean updateChecking = false;
+    private boolean updateDownloading = false;
+    private boolean updateReadyToInstall = false;
+    private long updateDlBytes = 0L;
+    private long updateTotalBytes = 0L;
+    private long updateSpeedBytes = 0L;
+    private String updateStatusLine = "";
+    private int updateDialogBtnIdx = 0;
+
+    // Stats Page State (0=calendar 7 days, 1=quick action button)
+    private int statsFocusArea = 0;
+    private int statsDayIdx = 6; // default: today (index 6 of 7)
 
     private final MotionKit.ElasticPill sidebarFocusPill = new MotionKit.ElasticPill(300f, 18.5f);
     private final MotionKit.ElasticPill sidebarActivePill = new MotionKit.ElasticPill(275f, 25f);
@@ -335,6 +370,10 @@ final class CodaTvView extends View {
         }
         sidebarActivePill.snap(sidebarItemTop(activeTab), sidebarItemHeight(activeTab), 1f);
         sidebarFocusPill.snap(sidebarItemTop(sidebarFocus), sidebarItemHeight(sidebarFocus), 0f);
+        sidebarExpandSpring.snap(0f);
+        sidebarIslandSpring.snap(activeTab);
+        miniSliderExpandSpring.snap(0f);
+        npSliderExpandSpring.snap(0f);
         coverFlowSpring.snap(0f);
         npOpenSpring.snap(0f);
         modalOpenSpring.snap(0f);
@@ -681,6 +720,43 @@ final class CodaTvView extends View {
         invalidate();
     }
 
+    void setAppVersionText(String ver) {
+        if (ver != null && !ver.trim().isEmpty()) {
+            this.appVersionText = ver.trim();
+            invalidate();
+        }
+    }
+
+    void setUpdateChecking(boolean checking) {
+        this.updateChecking = checking;
+        invalidate();
+    }
+
+    void setUpdateAvailable(AppUpdater.UpdateInfo info, boolean openModal) {
+        this.availableUpdate = info;
+        this.updateChecking = false;
+        if (info != null && openModal) {
+            long now = SystemClock.uptimeMillis();
+            modal = ModalType.UPDATE_DIALOG;
+            renderedModal = ModalType.UPDATE_DIALOG;
+            modalEnterMs = now;
+            modalOpenSpring.snap(0f);
+            modalOpenSpring.setTarget(1f);
+            updateDialogBtnIdx = 0;
+        }
+        invalidate();
+    }
+
+    void setUpdateProgress(boolean downloading, long dlBytes, long totalBytes, long speedBytes, String statusLine, boolean readyToInstall) {
+        this.updateDownloading = downloading;
+        this.updateDlBytes = dlBytes;
+        this.updateTotalBytes = totalBytes;
+        this.updateSpeedBytes = speedBytes;
+        this.updateStatusLine = statusLine == null ? "" : statusLine;
+        this.updateReadyToInstall = readyToInstall;
+        invalidate();
+    }
+
     void setFullscreenNowPlaying(boolean full) {
         if (full && activeDisplayTrack() == null) {
             showToast("请先选择一首歌曲开始播放");
@@ -775,16 +851,27 @@ final class CodaTvView extends View {
     private boolean stepAllMotion(long now, float dt) {
         boolean active = false;
 
-        // Sidebar elastic pills
-        float activeY = sidebarItemTop(activeTab);
-        float activeH = sidebarItemHeight(activeTab);
-        sidebarActivePill.setTarget(activeY, activeH, (focusZone != FocusZone.SIDEBAR && detailPlaylist == null) ? 1f : 0.35f);
-        if (sidebarActivePill.step(dt)) active = true;
+        // Collapsible Sidebar + Centered Island ("环岛居中") + Soundwave Sliders
+        sidebarExpandSpring.setTarget(focusZone == FocusZone.SIDEBAR ? 1f : 0f);
+        if (sidebarExpandSpring.step(dt)) active = true;
 
-        float focusY = sidebarItemTop(sidebarFocus);
-        float focusH = sidebarItemHeight(sidebarFocus);
-        sidebarFocusPill.setTarget(focusY, focusH, focusZone == FocusZone.SIDEBAR ? 1f : 0f);
-        if (sidebarFocusPill.step(dt)) active = true;
+        float targetIslandIdx = (focusZone == FocusZone.SIDEBAR) ? sidebarFocus : activeTab;
+        sidebarIslandSpring.setTarget(targetIslandIdx);
+        if (sidebarIslandSpring.step(dt)) active = true;
+
+        if (focusZone != FocusZone.MINI_BAR) {
+            miniBarScrubbing = false;
+        }
+        boolean miniSliderActive = (focusZone == FocusZone.MINI_BAR && miniBarFocus == 1) || miniBarScrubbing || touchScrubbingMini;
+        miniSliderExpandSpring.setTarget(miniSliderActive ? 1f : 0f);
+        if (miniSliderExpandSpring.step(dt)) active = true;
+
+        boolean npSliderActive = (nowPlayingFullscreen && focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 7) || touchScrubbingNp;
+        npSliderExpandSpring.setTarget(npSliderActive ? 1f : 0f);
+        if (npSliderExpandSpring.step(dt)) active = true;
+
+        if (statsDayPill.step(dt)) active = true;
+        if (now - lastScrubActionMs < 450L) active = true;
 
         // Horizontal elastic tab pills
         if (homePlTabPill.step(dt)) active = true;
@@ -870,6 +957,8 @@ final class CodaTvView extends View {
                 drawSourcePickerModal(canvas, mT);
             } else if (activeModal == ModalType.QUEUE_DRAWER) {
                 drawQueueDrawerModal(canvas, mT);
+            } else if (activeModal == ModalType.UPDATE_DIALOG) {
+                drawUpdateModal(canvas, mT);
             }
         }
 
@@ -879,10 +968,9 @@ final class CodaTvView extends View {
     }
 
     /**
-     * Ultra-lightweight, zero-clipPath water-ripple opening reveal:
-     * Renders the live UI at full native GPU speed with NO full-screen clipPath or scale,
-     * then overlays ONE single hardware-accelerated RadialGradient veil with a restrained,
-     * delicate translucent water-ripple rim -> locked 60fps even on Android 9 projectors.
+     * Restored iconic v1.5.0 multi-ring concentric water-ripple opening splash,
+     * rendered with a zero-clipPath single-pass GPU RadialGradient so it keeps
+     * ALL 3 rich concentric liquid wave bands & specular rings at locked 60fps!
      */
     private void drawWaterRippleSplash(Canvas canvas, long now, float dt, boolean playing) {
         long elapsed = now - splashStartMs;
@@ -897,75 +985,116 @@ final class CodaTvView extends View {
             pFill.setColor(Color.rgb(8, 10, 17));
             canvas.drawRect(0, 0, W, H, pFill);
 
-            float introT = MotionKit.easeOutCubic(MotionKit.clamp01(elapsed / 160f));
-            float emblemScale = 0.92f + 0.08f * introT;
+            float introT = MotionKit.easeOutCubic(MotionKit.clamp01(elapsed / 240f));
+            drawGlowOrb(canvas, 960f, 515f, 350f * (0.86f + 0.14f * introT),
+                Color.argb(Math.round(62f * introT), 42, 128, 255));
+
+            float antic = 1f;
+            if (elapsed > 350L) {
+                antic = 1f - 0.08f * MotionKit.easeOutCubic((elapsed - 350f) / (float) (SPLASH_HOLD_MS - 350L));
+            }
+            float emblemScale = (0.86f + 0.14f * MotionKit.easeOutBack(introT, 1.1f)) * antic;
+
             canvas.save();
             canvas.translate(960f, 520f);
             canvas.scale(emblemScale, emblemScale);
             if (codaIconBitmap != null) {
-                tmpRect.set(-58f, -84f, 58f, 32f);
+                tmpRect.set(-66f, -94f, 66f, 38f);
                 pBitmap.setAlpha(Math.round(255f * introT));
-                drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 26f);
+                drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 30f);
                 pBitmap.setAlpha(255);
             }
-            setText(32f, Typeface.BOLD, Color.argb(Math.round(255f * introT), 255, 255, 255), Paint.Align.CENTER);
-            canvas.drawText("Coda TV", 0f, 82f, tp);
+            setText(36f, Typeface.BOLD, Color.argb(Math.round(255f * introT), 255, 255, 255), Paint.Align.CENTER);
+            canvas.drawText("Coda TV", 0f, 92f, tp);
+            setText(16f, Typeface.NORMAL, Color.argb(Math.round(165f * introT), 182, 206, 242), Paint.Align.CENTER);
+            canvas.drawText("好的音乐，没有围墙", 0f, 124f, tp);
             canvas.restore();
             return;
         }
 
-        // 1. Draw Live Main UI directly with ZERO clipPath & ZERO full-screen transform!
+        // 1. Draw Live Main UI directly with ZERO clipPath!
         drawMainScene(canvas, dt, playing, now);
 
         float u = MotionKit.clamp01((elapsed - SPLASH_HOLD_MS) / (float) SPLASH_RIPPLE_MS);
         float eased = MotionKit.easeOutCubic(u);
-        float radius = 1200f * eased;
-        float outerR = Math.max(48f, radius + 46f);
-        float waveFade = 1f - MotionKit.easeInOutCubic(MotionKit.clamp01((u - 0.52f) / 0.48f));
+        float radius = 1230f * eased;
+        float outerR = Math.max(56f, radius + 44f);
+        float waveFade = 1f - MotionKit.easeInOutCubic(MotionKit.clamp01((u - 0.50f) / 0.48f));
         float veilFade = 1f - MotionKit.easeInOutCubic(MotionKit.clamp01((u - 0.72f) / 0.28f));
 
-        // 2. Single-pass hardware-accelerated RadialGradient inverse iris + delicate water-ripple sheen
+        // 2. Single-pass GPU multi-ring concentric refractive water-ripple portal + obsidian veil
         if (veilFade > 0.01f || waveFade > 0.01f) {
-            float s0 = Math.max(0f, (radius - 26f) / outerR);
-            float s1 = Math.max(s0 + 0.004f, Math.min(0.96f, (radius - 13f) / outerR));
-            float s2 = Math.max(s1 + 0.004f, Math.min(0.975f, (radius - 3f) / outerR));
-            float s3 = Math.max(s2 + 0.004f, Math.min(0.99f, (radius + 6f) / outerR));
-            float s4 = Math.max(s3 + 0.004f, Math.min(1f, (radius + 36f) / outerR));
+            float innerRatio = Math.max(0f, (radius * 0.62f) / outerR);
+            float rEdge = Math.min(0.97f, radius / outerR);
+            float span = Math.max(0.02f, rEdge - innerRatio);
+
+            int crest1 = Math.round(128f * waveFade);
+            int crest2 = Math.round(80f * waveFade);
+            int crest3 = Math.round(46f * waveFade);
+            int trough1 = Math.round(86f * waveFade);
+            int trough2 = Math.round(48f * waveFade);
+            int rimDark = Math.round(172f * Math.max(waveFade, veilFade));
 
             pFill.setAlpha(255);
             pFill.setShader(new RadialGradient(
                 960f, 540f, outerR,
                 new int[]{
                     Color.TRANSPARENT,
-                    Color.argb(Math.round(24f * waveFade), 165, 214, 255),
-                    Color.argb(Math.round(52f * waveFade), 212, 236, 255),
-                    Color.argb(Math.round(170f * veilFade), 8, 11, 20),
+                    Color.argb(crest3, 175, 222, 255),
+                    Color.argb(trough2, 8, 16, 34),
+                    Color.argb(crest2, 205, 236, 255),
+                    Color.argb(trough1, 6, 13, 28),
+                    Color.argb(crest1, 232, 246, 255),
+                    Color.argb(rimDark, 6, 9, 17),
                     Color.argb(Math.round(255f * veilFade), 8, 10, 17)
                 },
-                new float[]{s0, s1, s2, s3, s4},
+                new float[]{
+                    innerRatio,
+                    innerRatio + span * 0.22f,
+                    innerRatio + span * 0.38f,
+                    innerRatio + span * 0.54f,
+                    innerRatio + span * 0.70f,
+                    innerRatio + span * 0.86f,
+                    rEdge,
+                    Math.min(1f, rEdge + 0.03f)
+                },
                 Shader.TileMode.CLAMP
             ));
             canvas.drawRect(0, 0, W, H, pFill);
             pFill.setShader(null);
 
-            if (radius > 14f && waveFade > 0.02f) {
-                pStroke.setColor(Color.argb(Math.round(68f * waveFade), 205, 232, 255));
-                pStroke.setStrokeWidth(1.8f);
-                canvas.drawCircle(960f, 540f, radius - 3f, pStroke);
+            if (radius > 16f && waveFade > 0.02f) {
+                pStroke.setColor(Color.argb(Math.round(180f * waveFade), 220, 240, 255));
+                pStroke.setStrokeWidth(3.4f);
+                canvas.drawCircle(960f, 540f, radius - 4f, pStroke);
+                if (radius > 54f) {
+                    pStroke.setColor(Color.argb(Math.round(115f * waveFade), 160, 214, 255));
+                    pStroke.setStrokeWidth(2.2f);
+                    canvas.drawCircle(960f, 540f, radius - 44f, pStroke);
+                }
+                if (radius > 110f) {
+                    pStroke.setColor(Color.argb(Math.round(64f * waveFade), 132, 198, 255));
+                    pStroke.setStrokeWidth(1.5f);
+                    canvas.drawCircle(960f, 540f, radius - 92f, pStroke);
+                }
             }
         }
 
-        // Brief logo fade-out at center in the first 120ms of ripple opening
-        if (u < 0.20f && codaIconBitmap != null) {
-            float logoA = 1f - MotionKit.easeOutCubic(u / 0.20f);
-            float sc = 1f - 0.10f * u;
+        // Smooth center logo fade-out in first 20% of ripple expansion
+        if (u < 0.22f) {
+            float logoFade = 1f - MotionKit.easeOutCubic(u / 0.22f);
+            float sc = 0.92f - 0.16f * u;
             canvas.save();
             canvas.translate(960f, 520f);
             canvas.scale(sc, sc);
-            tmpRect.set(-58f, -84f, 58f, 32f);
-            pBitmap.setAlpha(Math.round(255f * logoA));
-            drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 26f);
-            pBitmap.setAlpha(255);
+            if (codaIconBitmap != null) {
+                tmpRect.set(-66f, -94f, 66f, 38f);
+                pBitmap.setAlpha(Math.round(255f * logoFade));
+                drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 30f);
+                pBitmap.setAlpha(255);
+            }
+            setText(36f, Typeface.BOLD, Color.argb(Math.round(255f * logoFade), 255, 255, 255), Paint.Align.CENTER);
+            canvas.drawText("Coda TV", 0f, 92f, tp);
             canvas.restore();
         }
     }
@@ -1031,14 +1160,24 @@ final class CodaTvView extends View {
         pFill.setShader(null);
     }
 
-    // ---- Browse Shell ----
+    // ---- Browse Shell (Collapsible Sidebar + Centered Content Glide) ----
+
+    private float browseContentShiftX() {
+        float expand = MotionKit.clamp01(sidebarExpandSpring.value);
+        // When sidebar collapses to 88px icon rail, shift content smoothly left by -96px to center cleanly!
+        return -96f * (1f - expand);
+    }
 
     private void drawBrowseShell(Canvas canvas, boolean playing) {
         drawFluidBackground(canvas, false);
-        drawSidebar(canvas);
+
+        float shiftX = browseContentShiftX();
+        float expand = MotionKit.clamp01(sidebarExpandSpring.value);
+        float clipLeft = 128f + 198f * expand;
 
         canvas.save();
-        canvas.clipRect(326, 16, 1898, 948);
+        canvas.clipRect(clipLeft, 16, 1898, 948);
+        canvas.translate(shiftX, 0f);
         if (detailPlaylist != null) {
             drawPlaylistDetail(canvas);
         } else {
@@ -1048,6 +1187,7 @@ final class CodaTvView extends View {
                 case NAV_SEARCH: drawSearchTab(canvas); break;
                 case NAV_COVERFLOW: drawCoverFlowTab(canvas); break;
                 case NAV_LIKED: drawLikedTab(canvas); break;
+                case NAV_STATS: drawStatsTab(canvas); break;
                 case NAV_MY_LIBRARY: drawMyLibraryTab(canvas); break;
                 case NAV_SETTINGS: drawSettingsTab(canvas); break;
                 default: drawHomeTab(canvas);
@@ -1055,25 +1195,21 @@ final class CodaTvView extends View {
         }
         canvas.restore();
 
+        canvas.save();
+        canvas.translate(shiftX, 0f);
         drawFloatingMiniPlayer(canvas, playing);
+        canvas.restore();
+
+        // Draw collapsible sidebar ON TOP so expanding drawer casts a sleek shadow over content!
+        drawSidebar(canvas);
     }
 
     private float sidebarItemTop(int idx) {
-        switch (idx) {
-            case NAV_ACCOUNT: return 122f;
-            case NAV_HOME: return 256f;
-            case NAV_COVERFLOW: return 324f;
-            case NAV_EXPLORE: return 392f;
-            case NAV_SEARCH: return 460f;
-            case NAV_LIKED: return 574f;
-            case NAV_MY_LIBRARY: return 642f;
-            case NAV_SETTINGS: return 710f;
-            default: return 256f;
-        }
+        return 440f + (idx - sidebarIslandSpring.value) * 74f;
     }
 
     private float sidebarItemHeight(int idx) {
-        return idx == NAV_ACCOUNT ? 80f : 56f;
+        return 62f;
     }
 
     private float sectionStagger(long startMs, int delayMs, int durationMs) {
@@ -1124,183 +1260,188 @@ final class CodaTvView extends View {
         canvas.restore();
     }
 
+    /**
+     * Collapsible / Expandable Sidebar (inspired by Video 3 映集TV) + Centered Floating Island ("环岛居中"):
+     * - Collapsed (expand=0): sleek 88px floating icon rail showing Coda emblem + centered glowing island icon + account dot.
+     * - Expanded (expand=1, when sidebar focused): springs open to 276px frosted panel with soft shadow,
+     *   full labels, account badge, and centered floating island ("环岛居中") where all nav items glide
+     *   through the fixed centered vertical island with single-bounce settle!
+     */
     private void drawSidebar(Canvas canvas) {
-        tmpRect.set(28, 28, 304, 1052);
-        pFill.setShader(null);
-        pFill.setColor(Color.argb(205, 19, 24, 36));
-        canvas.drawRoundRect(tmpRect, 28, 28, pFill);
-        pStroke.setColor(Color.argb(28, 255, 255, 255));
-        pStroke.setStrokeWidth(1.5f);
-        canvas.drawRoundRect(tmpRect, 28, 28, pStroke);
+        float expand = MotionKit.clamp01(sidebarExpandSpring.value);
+        float textAlpha = MotionKit.clamp01((expand - 0.25f) / 0.75f);
+        float left = 28f;
+        float sbWidth = 88f + (276f - 88f) * expand;
+        float right = left + sbWidth;
+        float radius = 26f + 2f * expand;
 
+        // Soft drawer drop shadow when expanded over content
+        if (expand > 0.05f) {
+            tmpRect.set(left + 8f, 34f, right + 16f * expand, 1054f);
+            pFill.setShader(null);
+            pFill.setColor(Color.argb(Math.round(92f * expand), 0, 0, 0));
+            canvas.drawRoundRect(tmpRect, radius, radius, pFill);
+        }
+
+        tmpRect.set(left, 28, right, 1052);
+        pFill.setShader(null);
+        pFill.setColor(Color.argb(Math.round(212f + 26f * expand), 18, 23, 35));
+        canvas.drawRoundRect(tmpRect, radius, radius, pFill);
+        pStroke.setColor(Color.argb(Math.round(32f + 36f * expand), 255, 255, 255));
+        pStroke.setStrokeWidth(1.5f);
+        canvas.drawRoundRect(tmpRect, radius, radius, pStroke);
+
+        // Top Brand Mark (centered in rail when collapsed -> slides left with "Coda TV" label when expanded)
+        float iconX = left + (88f - 48f) * 0.5f + 4f * expand;
         if (codaIconBitmap != null) {
-            tmpRect.set(52, 50, 102, 100);
+            tmpRect.set(iconX, 50, iconX + 48f, 98);
             drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 12);
         }
-        setText(32, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
-        canvas.drawText("Coda", 116, 86, tp);
-
-        tmpRect.set(206, 59, 256, 89);
-        pFill.setColor(Color.rgb(34, 122, 255));
-        canvas.drawRoundRect(tmpRect, 8, 8, pFill);
-        setText(16, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
-        canvas.drawText("TV", 231, 80, tp);
-
-        // Idle backdrop for Account card (underneath elastic sliding highlight)
-        tmpRect.set(44, 122, 288, 202);
-        pFill.setColor(Color.argb(115, 32, 40, 58));
-        canvas.drawRoundRect(tmpRect, 18, 18, pFill);
-
-        // 1) Active Tab Soft Ambient Elastic Pill + Glowing Left Accent Bar
-        float actA = MotionKit.clamp01(sidebarActivePill.alpha.value);
-        if (actA > 0.02f) {
-            sidebarActivePill.computeStretched(tmpMotion3, 24f, 0.016f, 4.5f);
-            float top = tmpMotion3[0];
-            float bottom = tmpMotion3[1];
-            float insetX = tmpMotion3[2];
-            tmpRect.set(44f + insetX, top, 288f - insetX, bottom);
-            pFill.setColor(MotionKit.scaleAlpha(Color.argb(46, 255, 255, 255), actA));
-            canvas.drawRoundRect(tmpRect, 16, 16, pFill);
-
-            // Elastic left vertical accent indicator bar
-            float barPad = Math.max(10f, (bottom - top) * 0.22f);
-            tmpRect.set(45f + insetX, top + barPad, 50f + insetX, bottom - barPad);
-            pFill.setColor(MotionKit.scaleAlpha(Color.rgb(74, 158, 255), actA));
-            canvas.drawRoundRect(tmpRect, 3f, 3f, pFill);
+        if (textAlpha > 0.02f) {
+            setText(30, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, textAlpha), Paint.Align.LEFT);
+            canvas.drawText("Coda", iconX + 60f, 85, tp);
+            tmpRect.set(iconX + 146f, 59, iconX + 194f, 89);
+            pFill.setColor(MotionKit.scaleAlpha(Color.rgb(34, 122, 255), textAlpha));
+            canvas.drawRoundRect(tmpRect, 8, 8, pFill);
+            setText(15, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, textAlpha), Paint.Align.CENTER);
+            canvas.drawText("TV", tmpRect.centerX(), 79, tp);
         }
 
-        // 2) Focused Sidebar Elastic Selection Block (Slide + Directional Stretch + Squeeze + Rebound!)
-        float focA = MotionKit.clamp01(sidebarFocusPill.alpha.value);
-        if (focA > 0.02f) {
-            sidebarFocusPill.computeStretched(tmpMotion3, 42f, 0.032f, 9.5f);
-            float top = tmpMotion3[0];
-            float bottom = tmpMotion3[1];
-            float squeezeX = tmpMotion3[2];
-            float radius = (bottom - top) > 68f ? 18f : 16f;
-            float ps = pressedItemKey.startsWith("sb:") ? MotionKit.pressScale(frameNowMs, pressStartMs) : 1f;
-            float cx = 166f;
-            float cy = (top + bottom) * 0.5f;
+        // ---- Centered Floating Island ("环岛居中") Navigation Rail (y = 132..828, center = 480) ----
+        final float islandCenterY = 480f;
+        final float itemStep = 74f;
+        final float islandH = 62f;
+        boolean sbFocused = (focusZone == FocusZone.SIDEBAR);
+        float ps = (sbFocused && pressedItemKey.startsWith("sb:")) ? MotionKit.pressScale(frameNowMs, pressStartMs) : 1f;
 
-            canvas.save();
-            canvas.translate(cx, cy);
-            canvas.scale(ps, ps);
-            canvas.translate(-cx, -cy);
-
-            // Elevated soft glow shadow underneath elastic pill
-            tmpRect.set(44f + squeezeX - 2f, top + 6f, 288f - squeezeX + 2f, bottom + 9f);
-            pFill.setColor(MotionKit.scaleAlpha(Color.argb(92, 26, 102, 245), focA));
-            canvas.drawRoundRect(tmpRect, radius, radius, pFill);
-
-            tmpRect.set(44f + squeezeX, top, 288f - squeezeX, bottom);
-            pFill.setShader(new LinearGradient(
-                tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom,
-                MotionKit.scaleAlpha(Color.rgb(52, 138, 255), focA),
-                MotionKit.scaleAlpha(Color.rgb(28, 104, 240), focA),
-                Shader.TileMode.CLAMP
-            ));
-            canvas.drawRoundRect(tmpRect, radius, radius, pFill);
-            pFill.setShader(null);
-
-            pStroke.setColor(MotionKit.scaleAlpha(Color.argb(235, 255, 255, 255), focA));
-            pStroke.setStrokeWidth(2.4f);
-            canvas.drawRoundRect(tmpRect, radius, radius, pStroke);
-            canvas.restore();
-        }
-
-        // Multi-Platform Account Card Content (NAV_ACCOUNT = 0)
-        boolean anyLogged = neteaseLoggedIn || qqLoggedIn || qishuiLoggedIn;
-        boolean accFocused = focusZone == FocusZone.SIDEBAR && sidebarFocus == NAV_ACCOUNT;
-        float accFt = focusTracker.get("sb:0", accFocused);
-        float accNudge = 3.5f * accFt;
-        pFill.setColor(anyLogged ? Color.rgb(66, 214, 130) : Color.rgb(148, 160, 184));
-        canvas.drawCircle(70 + accNudge, 162, 7, pFill);
-        setText(18, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
-        List<String> loggedPlatforms = new ArrayList<>();
-        List<String> loggedNicks = new ArrayList<>();
-        if (neteaseLoggedIn) {
-            loggedPlatforms.add("网易云");
-            loggedNicks.add(neteaseNickname);
-        }
-        if (qqLoggedIn) {
-            loggedPlatforms.add("QQ");
-            loggedNicks.add(qqNickname);
-        }
-        if (qishuiLoggedIn) {
-            loggedPlatforms.add("汽水");
-            loggedNicks.add(qishuiNickname);
-        }
-        String accLine1;
-        String accLine2;
-        if (loggedPlatforms.isEmpty()) {
-            accLine1 = "多平台扫码登录";
-            accLine2 = "网易云 / QQ / 汽水音乐";
-        } else if (loggedPlatforms.size() == 1) {
-            accLine1 = ellipsize(loggedPlatforms.get(0) + "：" + loggedNicks.get(0), 188);
-            accLine2 = "按确认可再登其他平台";
-        } else {
-            accLine1 = ellipsize(TextUtils.join(" · ", loggedPlatforms), 188);
-            accLine2 = ellipsize(TextUtils.join(" / ", loggedNicks), 188);
-        }
-        canvas.drawText(accLine1, 88 + accNudge, 156, tp);
-        setText(14, Typeface.NORMAL, Color.argb(195, 224, 234, 252), Paint.Align.LEFT);
-        canvas.drawText(accLine2, 88 + accNudge, 182, tp);
-
-        setText(15, Typeface.BOLD, Color.argb(135, 186, 200, 224), Paint.Align.LEFT);
-        canvas.drawText("音乐", 54, 240, tp);
-
-        drawSidebarItem(canvas, NAV_HOME, 256, "推荐", "●");
-        drawSidebarItem(canvas, NAV_COVERFLOW, 324, "Cover Flow", "❐");
-        drawSidebarItem(canvas, NAV_EXPLORE, 392, "探索与榜单", "◈");
-        drawSidebarItem(canvas, NAV_SEARCH, 460, "聚合搜索", "⌕");
-
-        setText(15, Typeface.BOLD, Color.argb(135, 186, 200, 224), Paint.Align.LEFT);
-        canvas.drawText("我的", 54, 558, tp);
-
-        drawSidebarItem(canvas, NAV_LIKED, 574, "喜欢与历史", "♡");
-        drawSidebarItem(canvas, NAV_MY_LIBRARY, 642, "歌单与本地", "♪");
-        drawSidebarItem(canvas, NAV_SETTINGS, 710, "音源与设置", "⚙");
-
-        tmpRect.set(44, 868, 288, 1028);
-        pFill.setColor(Color.argb(95, 255, 255, 255));
-        canvas.drawRoundRect(tmpRect, 18, 18, pFill);
-        pFill.setColor(Color.argb(215, 14, 18, 28));
-        tmpRect.inset(1.2f, 1.2f);
-        canvas.drawRoundRect(tmpRect, 17, 17, pFill);
-
-        setText(15, Typeface.BOLD, Color.rgb(122, 184, 255), Paint.Align.LEFT);
-        canvas.drawText(client.getSourceMode().label, 60, 902, tp);
-        setText(14, Typeface.NORMAL, Color.argb(190, 205, 218, 238), Paint.Align.LEFT);
-        canvas.drawText("音质：" + client.getPreferredQuality().label, 60, 932, tp);
-        canvas.drawText("AMLL 逐字：" + (client.isAmllEnabled() ? "已开启" : "关闭"), 60, 960, tp);
-        setText(13, Typeface.NORMAL, Color.argb(145, 178, 194, 218), Paint.Align.LEFT);
-        canvas.drawText("v1.6 · 菜单键换源", 60, 998, tp);
-    }
-
-    private void drawSidebarItem(Canvas canvas, int idx, float top, String title, String glyph) {
-        boolean selected = activeTab == idx && detailPlaylist == null;
-        boolean focused = focusZone == FocusZone.SIDEBAR && sidebarFocus == idx;
-        float ft = focusTracker.get("sb:" + idx, focused);
-        float nudgeX = 4.5f * ft;
-        float ps = itemPressScale("sb:" + idx, frameNowMs);
-
-        int baseIcon = selected ? Color.rgb(92, 168, 255) : Color.argb(175, 198, 210, 230);
-        int baseText = selected ? Color.WHITE : Color.argb(200, 208, 218, 236);
-        int iconColor = MotionKit.lerpColor(baseIcon, Color.WHITE, ft);
-        int textColor = MotionKit.lerpColor(baseText, Color.WHITE, ft);
+        // Draw fixed centered Floating Island capsule ("环岛") right at islandCenterY!
+        float islandLeft = left + 12f + 4f * expand;
+        float islandRight = right - 12f - 4f * expand;
+        float islandTop = islandCenterY - islandH * 0.5f;
+        float islandBot = islandCenterY + islandH * 0.5f;
+        float islandR = 20f;
 
         canvas.save();
-        float cx = 166f;
-        float cy = top + 28f;
-        if (ps != 1f) {
-            canvas.translate(cx, cy);
-            canvas.scale(ps, ps);
-            canvas.translate(-cx, -cy);
+        float icx = (islandLeft + islandRight) * 0.5f;
+        canvas.translate(icx, islandCenterY);
+        canvas.scale(ps, ps);
+        canvas.translate(-icx, -islandCenterY);
+
+        // Ambient glow shadow under centered island
+        tmpRect.set(islandLeft - 2f, islandTop + 5f, islandRight + 2f, islandBot + 8f);
+        pFill.setShader(null);
+        pFill.setColor(sbFocused ? Color.argb(105, 28, 108, 248) : Color.argb(56, 36, 118, 255));
+        canvas.drawRoundRect(tmpRect, islandR, islandR, pFill);
+
+        tmpRect.set(islandLeft, islandTop, islandRight, islandBot);
+        pFill.setAlpha(255);
+        if (sbFocused) {
+            pFill.setShader(new LinearGradient(
+                tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom,
+                Color.rgb(52, 138, 255), Color.rgb(28, 104, 240), Shader.TileMode.CLAMP
+            ));
+        } else {
+            pFill.setShader(new LinearGradient(
+                tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom,
+                Color.argb(185, 42, 122, 245), Color.argb(145, 28, 86, 198), Shader.TileMode.CLAMP
+            ));
         }
-        setText(22, Typeface.BOLD, iconColor, Paint.Align.CENTER);
-        canvas.drawText(glyph, 74 + nudgeX, top + 36, tp);
-        setText(21, (focused || selected) ? Typeface.BOLD : Typeface.NORMAL, textColor, Paint.Align.LEFT);
-        canvas.drawText(title, 102 + nudgeX, top + 36, tp);
+        canvas.drawRoundRect(tmpRect, islandR, islandR, pFill);
+        pFill.setShader(null);
+
+        pStroke.setColor(sbFocused ? Color.argb(240, 255, 255, 255) : Color.argb(115, 165, 212, 255));
+        pStroke.setStrokeWidth(sbFocused ? 2.4f : 1.5f);
+        canvas.drawRoundRect(tmpRect, islandR, islandR, pStroke);
         canvas.restore();
+
+        // Clip and roll all 9 nav items through the fixed centered island!
+        boolean anyLogged = neteaseLoggedIn || qqLoggedIn || qishuiLoggedIn;
+        String[] navTitles = {
+            anyLogged ? "已登多平台" : "扫码登录",
+            "推荐",
+            "Cover Flow",
+            "探索与榜单",
+            "聚合搜索",
+            "喜欢与历史",
+            "听歌统计",
+            "歌单与本地",
+            "音源与设置"
+        };
+        String[] navGlyphs = {"◉", "●", "❐", "◈", "⌕", "♡", "◔", "♪", "⚙"};
+        float centerPos = sidebarIslandSpring.value;
+
+        canvas.save();
+        canvas.clipRect(left + 4f, 126f, right - 4f, 836f);
+        for (int i = 0; i < SIDEBAR_COUNT; i++) {
+            float delta = i - centerPos;
+            float cy = islandCenterY + delta * itemStep;
+            if (cy < 110f || cy > 852f) continue;
+
+            float absD = Math.abs(delta);
+            // Smooth island-centered prominence: center item is crisp 1.0x/100%, neighbors taper gracefully!
+            float centerWeight = MotionKit.clamp01(1f - absD * 0.85f);
+            float alpha = MotionKit.clamp01(1f - absD * 0.16f);
+            // Soft edge fade near top/bottom of rail
+            if (cy < 180f) alpha *= MotionKit.clamp01((cy - 126f) / 54f);
+            else if (cy > 782f) alpha *= MotionKit.clamp01((836f - cy) / 54f);
+            if (alpha <= 0.02f) continue;
+
+            float scale = 0.91f + 0.09f * centerWeight;
+            if (centerWeight > 0.6f && ps != 1f) scale *= ps;
+
+            float glyphCenterX = left + 44f + 8f * expand;
+            int idleIcon = (i == NAV_ACCOUNT && anyLogged) ? Color.rgb(66, 214, 130) : Color.argb(190, 198, 212, 234);
+            int iconColor = MotionKit.scaleAlpha(MotionKit.lerpColor(idleIcon, Color.WHITE, centerWeight), alpha);
+            int textColor = MotionKit.scaleAlpha(MotionKit.lerpColor(Color.argb(200, 206, 218, 238), Color.WHITE, centerWeight), alpha * textAlpha);
+
+            canvas.save();
+            canvas.translate(glyphCenterX, cy);
+            canvas.scale(scale, scale);
+            canvas.translate(-glyphCenterX, -cy);
+
+            setText(22f, Typeface.BOLD, iconColor, Paint.Align.CENTER);
+            canvas.drawText(navGlyphs[i], glyphCenterX, cy + 8f, tp);
+            if (i == NAV_SETTINGS && availableUpdate != null) {
+                pFill.setShader(null);
+                pFill.setColor(MotionKit.scaleAlpha(Color.rgb(66, 224, 138), alpha));
+                canvas.drawCircle(glyphCenterX + 14f, cy - 12f, 5f, pFill);
+            }
+
+            if (textAlpha > 0.02f) {
+                setText(20f, centerWeight > 0.55f ? Typeface.BOLD : Typeface.NORMAL, textColor, Paint.Align.LEFT);
+                canvas.drawText(navTitles[i], glyphCenterX + 32f, cy + 7.5f, tp);
+            }
+            canvas.restore();
+        }
+        canvas.restore();
+
+        // Bottom Account / Status Compact Card (collapses cleanly to status dot when rail is collapsed!)
+        if (textAlpha <= 0.05f) {
+            pFill.setColor(availableUpdate != null ? Color.rgb(66, 224, 138) : (anyLogged ? Color.rgb(66, 214, 130) : Color.rgb(122, 184, 255)));
+            canvas.drawCircle(left + sbWidth * 0.5f, 964f, 8f, pFill);
+            setText(12f, Typeface.BOLD, Color.argb(150, 185, 200, 224), Paint.Align.CENTER);
+            canvas.drawText("v" + appVersionText, left + sbWidth * 0.5f, 1004f, tp);
+        } else {
+            tmpRect.set(left + 16f, 868f, right - 16f, 1028f);
+            pFill.setColor(MotionKit.scaleAlpha(Color.argb(95, 255, 255, 255), textAlpha));
+            canvas.drawRoundRect(tmpRect, 18, 18, pFill);
+            pFill.setColor(MotionKit.scaleAlpha(Color.argb(215, 14, 18, 28), textAlpha));
+            tmpRect.inset(1.2f, 1.2f);
+            canvas.drawRoundRect(tmpRect, 17, 17, pFill);
+
+            String accStatus = (neteaseLoggedIn ? "网易✓ " : "") + (qqLoggedIn ? "QQ✓ " : "") + (qishuiLoggedIn ? "汽水✓" : "");
+            if (accStatus.trim().isEmpty()) accStatus = "未登录 · 上滑扫码";
+            setText(15, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(122, 184, 255), textAlpha), Paint.Align.LEFT);
+            canvas.drawText(ellipsize(accStatus.trim(), sbWidth - 52f), left + 32f, 902f, tp);
+            setText(14, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(190, 205, 218, 238), textAlpha), Paint.Align.LEFT);
+            canvas.drawText("音质：" + client.getPreferredQuality().label, left + 32f, 932f, tp);
+            canvas.drawText("AMLL 逐字：" + (client.isAmllEnabled() ? "已开启" : "关闭"), left + 32f, 960f, tp);
+            setText(13, Typeface.NORMAL, MotionKit.scaleAlpha(availableUpdate != null ? Color.rgb(92, 232, 152) : Color.argb(145, 178, 194, 218), textAlpha), Paint.Align.LEFT);
+            String verFooter = availableUpdate != null
+                ? ("有新版本 v" + availableUpdate.versionName + " · 去设置更新")
+                : ("v" + appVersionText + " · 环岛侧栏 · 在线更新");
+            canvas.drawText(ellipsize(verFooter, sbWidth - 52f), left + 32f, 998f, tp);
+        }
     }
 
     // ---- Tab 1: Home Discovery ----
@@ -2175,6 +2316,322 @@ final class CodaTvView extends View {
             likedTableMotion, "lk:" + likedSubTab);
     }
 
+    // ---- Tab: Listening Time Statistics Dashboard (Video 3 映集TV Calendar + Metric Cards!) ----
+
+    private void drawStatsTab(Canvas canvas) {
+        Models.ListeningStats st = client.getListeningStats();
+        float hdrT = sectionStagger(pageEnterMs, 0, 260);
+        setText(34, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, hdrT), Paint.Align.LEFT);
+        canvas.drawText("听歌时长统计", 344, 70 + 12f * (1f - hdrT), tp);
+
+        String syncBadge = neteaseLoggedIn
+            ? ("网易云真实听歌打卡：已开启 · 已同步 " + st.neteaseScrobbled + " 首")
+            : "提示：登录网易云账号后，真实听歌 ≥25 秒自动打卡同步至手机端";
+        setText(16, Typeface.NORMAL, MotionKit.scaleAlpha(
+            neteaseLoggedIn ? Color.rgb(112, 224, 162) : Color.argb(185, 196, 214, 240), hdrT), Paint.Align.RIGHT);
+        canvas.drawText(syncBadge, 1876, 66 + 12f * (1f - hdrT), tp);
+
+        // 1) Top-Left Hero Overview Card (x=344..1220, y=96..490) with Circular Today Goal Ring
+        float heroA = sectionStagger(pageEnterMs, 35, 300);
+        if (heroA > 0.01f) {
+            float dy = 22f * (1f - heroA);
+            canvas.save();
+            canvas.translate(0f, dy);
+            tmpRect.set(344, 96, 1220, 490);
+            pFill.setAlpha(255);
+            pFill.setShader(new LinearGradient(
+                344, 96, 1220, 490,
+                MotionKit.scaleAlpha(Color.rgb(34, 72, 168), heroA),
+                MotionKit.scaleAlpha(Color.rgb(20, 30, 58), heroA),
+                Shader.TileMode.CLAMP
+            ));
+            canvas.drawRoundRect(tmpRect, 28, 28, pFill);
+            pFill.setShader(null);
+            pStroke.setColor(MotionKit.scaleAlpha(Color.argb(56, 140, 196, 255), heroA));
+            pStroke.setStrokeWidth(1.6f);
+            canvas.drawRoundRect(tmpRect, 28, 28, pStroke);
+
+            setText(18, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(148, 202, 255), heroA), Paint.Align.LEFT);
+            canvas.drawText("累计听歌总览 · Coda TV", 384, 144, tp);
+
+            String bigTime = formatDurationHero(st.totalSeconds);
+            setText(58, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, heroA), Paint.Align.LEFT);
+            canvas.drawText(bigTime, 384, 222, tp);
+
+            setText(18, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(215, 224, 236, 255), heroA), Paint.Align.LEFT);
+            String subLine = "今日 " + formatDurationShort(st.todaySeconds)
+                + "  ·  本周 " + formatDurationShort(st.weekSeconds)
+                + "  ·  累计 " + st.totalPlays + " 首";
+            canvas.drawText(subLine, 384, 264, tp);
+
+            // Platform distribution stacked bar
+            long pQq = getMapLong(st.platformSeconds, "qq");
+            long pNcm = getMapLong(st.platformSeconds, "netease");
+            long pQs = getMapLong(st.platformSeconds, "qishui");
+            long pOther = Math.max(0L, st.totalSeconds - pQq - pNcm - pQs);
+            long sumP = Math.max(1L, pQq + pNcm + pQs + pOther);
+            float barX = 384f;
+            float barW = 472f;
+            float barY = 304f;
+            pFill.setColor(MotionKit.scaleAlpha(Color.argb(52, 255, 255, 255), heroA));
+            canvas.drawRoundRect(barX, barY, barX + barW, barY + 12f, 6f, 6f, pFill);
+            float curX = barX;
+            long[] pVals = {pQq, pNcm, pQs, pOther};
+            int[] pCols = {Models.Platform.QQ.color, Models.Platform.NETEASE.color, Models.Platform.QISHUI.color, Color.rgb(92, 158, 255)};
+            for (int i = 0; i < pVals.length; i++) {
+                if (pVals[i] <= 0L) continue;
+                float segW = Math.max(8f, barW * (pVals[i] / (float) sumP));
+                pFill.setColor(MotionKit.scaleAlpha(pCols[i], heroA));
+                canvas.drawRoundRect(curX, barY, Math.min(barX + barW, curX + segW), barY + 12f, 6f, 6f, pFill);
+                curX += segW + 2f;
+            }
+            setText(14, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(190, 212, 226, 248), heroA), Paint.Align.LEFT);
+            canvas.drawText("QQ " + formatDurationShort(pQq) + "  ·  网易云 " + formatDurationShort(pNcm)
+                + "  ·  汽水 " + formatDurationShort(pQs), 384, 342, tp);
+
+            // Quick Action Button inside Hero Card (focusZone == CONTENT && statsFocusArea == 1)
+            boolean btnFoc = focusZone == FocusZone.CONTENT && statsFocusArea == 1;
+            float bft = focusTracker.get("st_btn", btnFoc);
+            float bps = itemPressScale("st_btn", frameNowMs);
+            canvas.save();
+            canvas.translate(504f, 418f - 3f * bft);
+            canvas.scale((1f + 0.03f * bft) * bps, (1f + 0.03f * bft) * bps);
+            canvas.translate(-504f, -418f);
+            tmpRect2.set(384, 390, 648, 446);
+            pFill.setColor(MotionKit.scaleAlpha(
+                MotionKit.lerpColor(Color.argb(225, 38, 122, 255), Color.WHITE, bft), heroA));
+            canvas.drawRoundRect(tmpRect2, 28, 28, pFill);
+            if (bft > 0.02f) drawFocusRingAlpha(canvas, tmpRect2, 28, bft * heroA);
+            setText(18, Typeface.BOLD, MotionKit.scaleAlpha(
+                MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 24, 42), bft), heroA), Paint.Align.CENTER);
+            String btnLabel = neteaseLoggedIn ? "▶ 立即继续听歌打卡" : "扫码登录网易云开启同步";
+            canvas.drawText(btnLabel, tmpRect2.centerX(), tmpRect2.centerY() + 6f, tp);
+            canvas.restore();
+
+            // Right side of Hero Card: Circular Daily Goal Ring (echoing 映集TV's animated ring!)
+            float ringCx = 1046f;
+            float ringCy = 290f;
+            float ringR = 112f;
+            float goalFrac = MotionKit.clamp01(st.todaySeconds / 1800f); // 30-min daily goal
+            pStroke.setColor(MotionKit.scaleAlpha(Color.argb(46, 255, 255, 255), heroA));
+            pStroke.setStrokeWidth(16f);
+            canvas.drawCircle(ringCx, ringCy, ringR, pStroke);
+
+            tmpRect2.set(ringCx - ringR, ringCy - ringR, ringCx + ringR, ringCy + ringR);
+            pStroke.setStrokeCap(Paint.Cap.ROUND);
+            pStroke.setColor(MotionKit.scaleAlpha(Color.rgb(92, 186, 255), heroA));
+            canvas.drawArc(tmpRect2, -90f, Math.max(8f, 360f * goalFrac * heroA), false, pStroke);
+            pStroke.setStrokeCap(Paint.Cap.BUTT);
+
+            // Subtle accent dot at arc tip
+            double tipRad = Math.toRadians(-90.0 + 360.0 * goalFrac * heroA);
+            pFill.setColor(MotionKit.scaleAlpha(Color.WHITE, heroA));
+            canvas.drawCircle(ringCx + (float) Math.cos(tipRad) * ringR, ringCy + (float) Math.sin(tipRad) * ringR, 7f, pFill);
+
+            setText(42, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, heroA), Paint.Align.CENTER);
+            canvas.drawText(Math.round(goalFrac * 100f) + "%", ringCx, ringCy + 10f, tp);
+            setText(15, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(190, 200, 218, 246), heroA), Paint.Align.CENTER);
+            canvas.drawText("今日 30 分目标", ringCx, ringCy + 42f, tp);
+            canvas.restore();
+        }
+
+        // 2) Top-Right Interactive 7-Day Calendar & Daily Tracks Card (x=1244..1876, y=96..490, Video 3 style!)
+        float calA = sectionStagger(pageEnterMs, 80, 300);
+        if (calA > 0.01f && !st.recentDays.isEmpty()) {
+            statsDayIdx = clampInt(statsDayIdx, 0, st.recentDays.size() - 1);
+            Models.DayStat selDay = st.recentDays.get(statsDayIdx);
+            float dy = 22f * (1f - calA);
+            canvas.save();
+            canvas.translate(0f, dy);
+
+            tmpRect.set(1244, 96, 1876, 490);
+            pFill.setColor(MotionKit.scaleAlpha(Color.argb(165, 22, 29, 46), calA));
+            canvas.drawRoundRect(tmpRect, 28, 28, pFill);
+            pStroke.setColor(MotionKit.scaleAlpha(Color.argb(48, 120, 184, 255), calA));
+            pStroke.setStrokeWidth(1.6f);
+            canvas.drawRoundRect(tmpRect, 28, 28, pStroke);
+
+            setText(42, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, calA), Paint.Align.LEFT);
+            canvas.drawText(selDay.dayNum, 1278, 158, tp);
+            setText(20, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(122, 188, 255), calA), Paint.Align.LEFT);
+            canvas.drawText(selDay.weekday + (statsDayIdx == 6 ? " · 今天" : ""), 1346, 140, tp);
+            setText(15, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(190, 200, 214, 238), calA), Paint.Align.LEFT);
+            canvas.drawText("听歌 " + formatDurationShort(selDay.seconds) + " · " + selDay.playCount + " 首（← → 切换日期）", 1346, 166, tp);
+
+            // Interactive 7-day selector strip with elastic pill!
+            float dayW = 76f;
+            float dayGap = 7f;
+            float dayStartX = 1274f;
+            float dayTop = 188f;
+            float dayBot = 278f;
+            boolean calFocused = focusZone == FocusZone.CONTENT && statsFocusArea == 0;
+            statsDayPill.setTarget(dayStartX + statsDayIdx * (dayW + dayGap), dayW, calA);
+
+            long maxDaySec = 60L;
+            for (Models.DayStat d : st.recentDays) maxDaySec = Math.max(maxDaySec, d.seconds);
+
+            for (int i = 0; i < st.recentDays.size(); i++) {
+                float dx = dayStartX + i * (dayW + dayGap);
+                tmpRect2.set(dx, dayTop, dx + dayW, dayBot);
+                pFill.setColor(MotionKit.scaleAlpha(Color.argb(46, 255, 255, 255), calA));
+                canvas.drawRoundRect(tmpRect2, 16, 16, pFill);
+            }
+            drawElasticHorizontalPill(canvas, statsDayPill, dayTop, dayBot, 16,
+                calFocused ? Color.rgb(38, 122, 255) : Color.argb(120, 66, 142, 255),
+                calFocused, "st_day:" + statsDayIdx);
+
+            for (int i = 0; i < st.recentDays.size(); i++) {
+                Models.DayStat d = st.recentDays.get(i);
+                float dx = dayStartX + i * (dayW + dayGap);
+                boolean sel = (i == statsDayIdx);
+                setText(13, Typeface.NORMAL, MotionKit.scaleAlpha(sel ? Color.WHITE : Color.argb(170, 195, 210, 232), calA), Paint.Align.CENTER);
+                canvas.drawText(d.weekday, dx + dayW * 0.5f, dayTop + 24f, tp);
+                setText(20, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, calA), Paint.Align.CENTER);
+                canvas.drawText(d.dayNum, dx + dayW * 0.5f, dayTop + 52f, tp);
+                // Activity mini-bar inside day pill
+                float barFrac = MotionKit.clamp01(d.seconds / (float) maxDaySec);
+                float bw = Math.max(8f, (dayW - 24f) * barFrac);
+                pFill.setColor(MotionKit.scaleAlpha(sel ? Color.WHITE : Color.rgb(92, 178, 255), calA));
+                canvas.drawRoundRect(dx + (dayW - bw) * 0.5f, dayBot - 16f, dx + (dayW + bw) * 0.5f, dayBot - 10f, 3f, 3f, pFill);
+            }
+
+            // Daily listened songs list below calendar strip
+            setText(16, Typeface.BOLD, MotionKit.scaleAlpha(Color.argb(190, 210, 224, 246), calA), Paint.Align.LEFT);
+            canvas.drawText("当日听歌足迹", 1278, 314, tp);
+            if (selDay.songs.isEmpty()) {
+                setText(16, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(135, 185, 200, 224), calA), Paint.Align.LEFT);
+                canvas.drawText("该日暂无听歌记录，去挑一首好歌吧 ♪", 1278, 358, tp);
+            } else {
+                int show = Math.min(4, selDay.songs.size());
+                for (int i = 0; i < show; i++) {
+                    float sy = 330f + i * 38f;
+                    tmpRect2.set(1274, sy, 1846, sy + 32f);
+                    pFill.setColor(MotionKit.scaleAlpha(Color.argb(58, 36, 48, 76), calA));
+                    canvas.drawRoundRect(tmpRect2, 10, 10, pFill);
+                    setText(15, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(232, 236, 244, 255), calA), Paint.Align.LEFT);
+                    canvas.drawText((i + 1) + ".  " + ellipsize(selDay.songs.get(i), 520f), 1290, sy + 22f, tp);
+                }
+            }
+            canvas.restore();
+        }
+
+        // 3) Bottom 4 Metric Cards with Mini Trend Sparklines (y=516..718)
+        String[] mTitles = {"今日听歌", "本周累计", "累计播放", "网易云打卡"};
+        String[] mValues = {
+            formatDurationShort(st.todaySeconds),
+            formatDurationShort(st.weekSeconds),
+            st.totalPlays + " 首",
+            st.neteaseScrobbled + " 次"
+        };
+        String[] mSubs = {
+            "每 5 秒自动记录真实收听",
+            "近 7 天累计听歌时长",
+            "三平台与本地全部统计",
+            neteaseLoggedIn ? "真实播放 ≥25s 自动同步" : "登录网易云后自动同步"
+        };
+        int[] mAccent = {
+            Color.rgb(66, 152, 255),
+            Color.rgb(49, 194, 124),
+            Color.rgb(245, 166, 52),
+            Color.rgb(236, 73, 73)
+        };
+        float cardW = 368f;
+        float cardGap = 20f;
+        for (int i = 0; i < 4; i++) {
+            float ca = sectionStagger(pageEnterMs, 110 + i * 45, 280);
+            if (ca <= 0.01f) continue;
+            float cx = 344 + i * (cardW + cardGap);
+            float cy = 516 + 20f * (1f - ca);
+            tmpRect.set(cx, cy, cx + cardW, cy + 196);
+            pFill.setColor(MotionKit.scaleAlpha(Color.argb(150, 22, 29, 44), ca));
+            canvas.drawRoundRect(tmpRect, 22, 22, pFill);
+            pStroke.setColor(MotionKit.scaleAlpha(withAlpha(mAccent[i], 90), ca));
+            pStroke.setStrokeWidth(1.5f);
+            canvas.drawRoundRect(tmpRect, 22, 22, pStroke);
+
+            setText(16, Typeface.BOLD, MotionKit.scaleAlpha(mAccent[i], ca), Paint.Align.LEFT);
+            canvas.drawText(mTitles[i], cx + 24, cy + 40, tp);
+            setText(36, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, ca), Paint.Align.LEFT);
+            canvas.drawText(mValues[i], cx + 24, cy + 96, tp);
+            setText(14, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(170, 195, 210, 232), ca), Paint.Align.LEFT);
+            canvas.drawText(mSubs[i], cx + 24, cy + 128, tp);
+
+            // Mini 7-day sparkline curve at bottom of each stat card
+            drawMiniSparkline(canvas, st.recentDays, cx + 24, cy + 144, cardW - 48, 36, MotionKit.scaleAlpha(mAccent[i], ca));
+        }
+
+        // 4) Bottom Strip: Most Played Top 3 Tracks (y=738..922)
+        float topA = sectionStagger(pageEnterMs, 200, 280);
+        if (topA > 0.01f) {
+            setText(22, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, topA), Paint.Align.LEFT);
+            canvas.drawText("最常听单曲 Top 3", 344, 770 + 10f * (1f - topA), tp);
+            if (st.topTracks.isEmpty()) {
+                setText(17, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(150, 195, 210, 232), topA), Paint.Align.LEFT);
+                canvas.drawText("播放任意歌曲后，这里会自动统计你的最爱单曲排行 ♪", 344, 830, tp);
+            } else {
+                float tw = 496f;
+                float tGap = 22f;
+                int count = Math.min(3, st.topTracks.size());
+                for (int i = 0; i < count; i++) {
+                    Models.TopTrackStat tt = st.topTracks.get(i);
+                    float tx = 344 + i * (tw + tGap);
+                    float ty = 792 + 16f * (1f - topA);
+                    tmpRect.set(tx, ty, tx + tw, ty + 114);
+                    pFill.setColor(MotionKit.scaleAlpha(Color.argb(135, 22, 30, 46), topA));
+                    canvas.drawRoundRect(tmpRect, 20, 20, pFill);
+
+                    setText(28, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(92, 168, 255), topA), Paint.Align.CENTER);
+                    canvas.drawText("#" + (i + 1), tx + 42, ty + 68, tp);
+                    setText(20, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, topA), Paint.Align.LEFT);
+                    canvas.drawText(ellipsize(tt.name, tw - 190), tx + 78, ty + 48, tp);
+                    setText(15, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(175, 195, 210, 232), topA), Paint.Align.LEFT);
+                    canvas.drawText(ellipsize(tt.artist, tw - 190), tx + 78, ty + 78, tp);
+                    setText(15, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(122, 196, 255), topA), Paint.Align.RIGHT);
+                    canvas.drawText(tt.plays + " 次 · " + formatDurationShort(tt.seconds), tx + tw - 20, ty + 64, tp);
+                }
+            }
+        }
+    }
+
+    private void drawMiniSparkline(Canvas canvas, List<Models.DayStat> days, float x, float y, float w, float h, int color) {
+        if (days == null || days.size() < 2) return;
+        long maxSec = 60L;
+        for (Models.DayStat d : days) maxSec = Math.max(maxSec, d.seconds);
+        clipPath.reset();
+        float stepX = w / (days.size() - 1);
+        for (int i = 0; i < days.size(); i++) {
+            float px = x + i * stepX;
+            float frac = MotionKit.clamp01(days.get(i).seconds / (float) maxSec);
+            float py = y + h - 4f - frac * (h - 8f);
+            if (i == 0) clipPath.moveTo(px, py);
+            else clipPath.lineTo(px, py);
+        }
+        pStroke.setColor(color);
+        pStroke.setStrokeWidth(2.6f);
+        pStroke.setStrokeCap(Paint.Cap.ROUND);
+        canvas.drawPath(clipPath, pStroke);
+        pStroke.setStrokeCap(Paint.Cap.BUTT);
+    }
+
+    private static String formatDurationHero(long sec) {
+        if (sec < 60L) return sec + " 秒";
+        if (sec < 3600L) return (sec / 60L) + " 分钟";
+        return String.format(java.util.Locale.US, "%.1f 小时", sec / 3600.0);
+    }
+
+    private static String formatDurationShort(long sec) {
+        if (sec <= 0L) return "0 分钟";
+        if (sec < 60L) return sec + " 秒";
+        if (sec < 3600L) return (sec / 60L) + " 分钟";
+        return String.format(java.util.Locale.US, "%.1f 小时", sec / 3600.0);
+    }
+
+    private static long getMapLong(java.util.Map<String, Long> map, String key) {
+        if (map == null) return 0L;
+        Long v = map.get(key);
+        return v == null ? 0L : v;
+    }
+
     // ---- Tab 6: My Playlists (NetEase + QQ Music + Qishui Music + Local) ----
 
     private void drawMyLibraryTab(Canvas canvas) {
@@ -2305,13 +2762,25 @@ final class CodaTvView extends View {
         setText(34, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, hdrT), Paint.Align.LEFT);
         canvas.drawText("音源与设置", 344, 72 + 12f * (1f - hdrT), tp);
         setText(16, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(165, 196, 212, 238), hdrT), Paint.Align.LEFT);
-        canvas.drawText("Coda TV v1.6 · 大眼橙 C3 专属原生音乐客户端（并发极速缓存 · 三平台私人雷达 · 轻量化动效）", 344, 108 + 12f * (1f - hdrT), tp);
+        canvas.drawText("Coda TV v" + appVersionText + " · 大眼橙 C3 专属原生音乐客户端（支持应用内一键在线更新）", 344, 108 + 12f * (1f - hdrT), tp);
 
         String customDisplay = client.getCustomSourceUrl().isEmpty() ? "未配置（点击输入或手机扫码配置）" : ellipsize(client.getCustomSourceUrl(), 440);
         String accSummary = "网易云:" + (neteaseLoggedIn ? "✓" : "未登")
             + " · QQ:" + (qqLoggedIn ? "✓" : "未登")
             + " · 汽水:" + (qishuiLoggedIn ? "✓" : "未登");
+        String updateVal;
+        if (updateChecking) {
+            updateVal = "正在检查新版本...";
+        } else if (updateDownloading) {
+            int pct = updateTotalBytes > 0 ? Math.min(100, (int) ((updateDlBytes * 100L) / updateTotalBytes)) : 0;
+            updateVal = "正在下载 " + pct + "%（点击查看）";
+        } else if (availableUpdate != null) {
+            updateVal = "发现新版本 v" + availableUpdate.versionName + " · 按确认更新";
+        } else {
+            updateVal = "当前 v" + appVersionText + " · 点击检查";
+        }
         String[][] rows = {
+            {"检查软件更新", updateVal, "内置多线路国内加速下载，原地覆盖升级保留全部账号与歌单"},
             {"音源优选模式", client.getSourceMode().label, "遇到 VIP/灰歌时严格按原唱匹配 B站高音质 / 酷我全曲"},
             {"期望播放音质", client.getPreferredQuality().label, "支持标准 128K / 320K / 无损 FLAC / Hi-Res"},
             {"AMLL 逐字歌词优选", client.isAmllEnabled() ? "已开启" : "已关闭", "自动优选 AMLL TTML / 网易云 YRC / QQ 同步歌词"},
@@ -2330,42 +2799,45 @@ final class CodaTvView extends View {
                 }
                 if (pass == 1 && i != focRow) continue;
 
-                float appear = sectionStagger(pageEnterMs, 35 + i * 38, 280);
+                float appear = sectionStagger(pageEnterMs, 30 + i * 32, 260);
                 if (appear <= 0.01f) continue;
                 String sKey = "set:" + i;
                 float ft = focusTracker.get(sKey, focused);
                 float ps = itemPressScale(sKey, frameNowMs);
-                float y = 148 + i * 128f + 22f * (1f - appear);
+                float rowH = 96f;
+                float y = 144 + i * 108f + 20f * (1f - appear);
                 float cx = 812f;
-                float cy = y + 57f;
+                float cy = y + rowH * 0.5f;
 
                 canvas.save();
-                canvas.translate(cx, cy - 3f * ft);
-                float sc = (0.97f + 0.03f * appear) * (1f + 0.015f * ft) * ps;
+                canvas.translate(cx, cy - 2.5f * ft);
+                float sc = (0.97f + 0.03f * appear) * (1f + 0.014f * ft) * ps;
                 canvas.scale(sc, sc);
                 canvas.translate(-cx, -cy);
 
                 if (ft > 0.02f) {
-                    tmpRect.set(344, y + 6f + 6f * ft, 1280, y + 114 + 7f + 6f * ft);
+                    tmpRect.set(344, y + 5f + 5f * ft, 1280, y + rowH + 6f + 6f * ft);
                     pFill.setColor(MotionKit.scaleAlpha(Color.argb(Math.round(85f * ft), 0, 0, 0), appear));
-                    canvas.drawRoundRect(tmpRect, 20, 20, pFill);
+                    canvas.drawRoundRect(tmpRect, 18, 18, pFill);
                 }
 
-                tmpRect.set(344, y, 1280, y + 114);
+                tmpRect.set(344, y, 1280, y + rowH);
+                int idleRowBg = (i == 0 && availableUpdate != null) ? Color.argb(155, 22, 54, 44) : Color.argb(135, 22, 28, 42);
                 pFill.setColor(MotionKit.scaleAlpha(
-                    MotionKit.lerpColor(Color.argb(135, 22, 28, 42), Color.argb(235, 34, 112, 242), ft), appear));
-                canvas.drawRoundRect(tmpRect, 20, 20, pFill);
-                if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 20, ft * appear);
+                    MotionKit.lerpColor(idleRowBg, Color.argb(235, 34, 112, 242), ft), appear));
+                canvas.drawRoundRect(tmpRect, 18, 18, pFill);
+                if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 18, ft * appear);
 
-                setText(23, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, appear), Paint.Align.LEFT);
-                canvas.drawText(rows[i][0], 376, y + 48, tp);
+                setText(21, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, appear), Paint.Align.LEFT);
+                canvas.drawText(rows[i][0], 374, y + 40, tp);
                 int subC = MotionKit.lerpColor(Color.argb(165, 185, 202, 226), Color.argb(232, 238, 248, 255), ft);
-                setText(16, Typeface.NORMAL, MotionKit.scaleAlpha(subC, appear), Paint.Align.LEFT);
-                canvas.drawText(rows[i][2], 376, y + 84, tp);
+                setText(15, Typeface.NORMAL, MotionKit.scaleAlpha(subC, appear), Paint.Align.LEFT);
+                canvas.drawText(rows[i][2], 374, y + 72, tp);
 
-                int valC = MotionKit.lerpColor(Color.rgb(112, 184, 255), Color.WHITE, ft);
-                setText(18, Typeface.BOLD, MotionKit.scaleAlpha(valC, appear), Paint.Align.RIGHT);
-                canvas.drawText(ellipsize(rows[i][1], 440), 1248, y + 54, tp);
+                int idleValC = (i == 0 && availableUpdate != null) ? Color.rgb(92, 236, 156) : Color.rgb(112, 184, 255);
+                int valC = MotionKit.lerpColor(idleValC, Color.WHITE, ft);
+                setText(17, Typeface.BOLD, MotionKit.scaleAlpha(valC, appear), Paint.Align.RIGHT);
+                canvas.drawText(ellipsize(rows[i][1], 440), 1248, y + 48, tp);
                 canvas.restore();
             }
         }
@@ -2677,22 +3149,20 @@ final class CodaTvView extends View {
 
         long pos = audio.position();
         long dur = audio.duration();
-        float frac = dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f;
-        float barX1 = 858;
-        float barX2 = 1284;
-        float barY = 1003;
-        pFill.setColor(Color.argb(58, 255, 255, 255));
-        canvas.drawRoundRect(barX1, barY - 3, barX2, barY + 3, 3, 3, pFill);
-        pFill.setColor(Color.WHITE);
-        canvas.drawRoundRect(barX1, barY - 3, barX1 + (barX2 - barX1) * frac, barY + 3, 3, 3, pFill);
-        setText(14, Typeface.NORMAL, Color.argb(175, 200, 214, 238), Paint.Align.LEFT);
-        canvas.drawText(Models.formatTime(pos), barX1, barY + 24, tp);
-        setText(14, Typeface.NORMAL, Color.argb(175, 200, 214, 238), Paint.Align.RIGHT);
-        canvas.drawText(Models.formatTime(dur), barX2, barY + 24, tp);
+        float frac = touchScrubbingMini ? touchScrubFrac : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f);
+        long displayPos = touchScrubbingMini ? Math.round(dur * frac) : pos;
+        boolean sliderFocused = focusZone == FocusZone.MINI_BAR && miniBarFocus == 1;
+        drawSoundwaveSlider(
+            canvas, 858f, 1284f, 1000f,
+            frac, displayPos, dur,
+            miniSliderExpandSpring.value,
+            sliderFocused, miniBarScrubbing || touchScrubbingMini, playing,
+            true
+        );
 
         float bx = 1318;
         for (int i = 0; i < 6; i++) {
-            int idx = i + 1;
+            int idx = i + 2; // 0=song card, 1=soundwave seekbar, 2..7=transport/like/source/queue
             boolean focused = focusZone == FocusZone.MINI_BAR && miniBarFocus == idx;
             String mKey = "mb:" + idx;
             float ft = focusTracker.get(mKey, focused);
@@ -2738,6 +3208,147 @@ final class CodaTvView extends View {
         }
     }
 
+    /**
+     * Video 1 "01 音浪滑块" (Soundwave Slider) Seekbar:
+     * - Idle: sleek slim capsule track with subtle vertical tick dots & white waveform knob.
+     * - Focused / Scrubbing: track smoothly expands vertically (12px -> 30px), filled blue left section
+     *   springs alive with animated vertical audio waveform bars ("音浪"), unfilled right section shows
+     *   crisp vertical tick dashes, white circular knob scales up with 3-bar wave icon, and a floating
+     *   dark time tooltip pill pops up directly above the moving knob!
+     */
+    private void drawSoundwaveSlider(
+        Canvas canvas, float x1, float x2, float cy,
+        float frac, long posMs, long durMs,
+        float expandVal, boolean focused, boolean scrubbing, boolean playing,
+        boolean showMiniTimeLabels
+    ) {
+        float ex = MotionKit.clamp01(expandVal);
+        float f = clamp(frac, 0f, 1f);
+        float w = Math.max(40f, x2 - x1);
+        float knobX = x1 + w * f;
+        float trackH = 12f + 18f * ex; // 12px idle -> 30px focused/scrubbing!
+        float r = trackH * 0.5f;
+        float top = cy - r;
+        float bot = cy + r;
+
+        // 1. Outer frosted glass capsule track
+        tmpRect.set(x1, top, x2, bot);
+        pFill.setShader(null);
+        pFill.setColor(Color.argb(Math.round(52f + 56f * ex), 220, 234, 255));
+        canvas.drawRoundRect(tmpRect, r, r, pFill);
+
+        // 2. Filled left electric blue gradient section + animated soundwave bars ("音浪")
+        if (knobX > x1 + 2f) {
+            canvas.save();
+            clipPath.reset();
+            clipPath.addRoundRect(x1, top, Math.min(x2, knobX + r * 0.5f), bot, r, r, Path.Direction.CW);
+            canvas.clipPath(clipPath);
+
+            pFill.setAlpha(255);
+            pFill.setShader(new LinearGradient(
+                x1, top, Math.max(x1 + 20f, knobX), top,
+                Color.rgb(30, 114, 255), Color.rgb(86, 178, 255), Shader.TileMode.CLAMP
+            ));
+            canvas.drawRect(x1, top, Math.min(x2, knobX + r * 0.5f), bot, pFill);
+            pFill.setShader(null);
+
+            // Animated vertical soundwave bars inside the filled left track!
+            float scrubBoost = (frameNowMs - lastScrubActionMs < 400L)
+                ? (1f - (frameNowMs - lastScrubActionMs) / 400f) : 0f;
+            float step = 8.5f;
+            int barIdx = 0;
+            for (float bx = x1 + 10f; bx < knobX - 8f; bx += step) {
+                float distToKnob = Math.abs(bx - knobX);
+                float proximity = MotionKit.clamp01(1f - distToKnob / 90f);
+                float wave;
+                if (playing || ex > 0.05f || scrubBoost > 0.01f) {
+                    float s1 = (float) Math.sin(fluidPhase * 6.8f + barIdx * 0.72f);
+                    float s2 = (float) Math.cos(fluidPhase * 3.7f - barIdx * 0.41f);
+                    wave = 0.30f + 0.70f * Math.abs(s1 * s2);
+                    wave = Math.min(1f, wave + 0.35f * proximity * (ex + scrubBoost));
+                } else {
+                    wave = 0.28f;
+                }
+                float minBh = 3.5f;
+                float maxBh = Math.max(4f, trackH - 8f);
+                float bh = minBh + (maxBh - minBh) * wave * (0.35f + 0.65f * ex);
+                pFill.setColor(Color.argb(Math.round(175f + 75f * ex), 236, 248, 255));
+                canvas.drawRoundRect(bx - 1.5f, cy - bh * 0.5f, bx + 1.5f, cy + bh * 0.5f, 1.5f, 1.5f, pFill);
+                barIdx++;
+            }
+            canvas.restore();
+        }
+
+        // 3. Unfilled right vertical tick dashes
+        float step = 8.5f;
+        for (float bx = Math.max(x1 + 12f, knobX + 14f); bx < x2 - 8f; bx += step) {
+            float tickH = 3.5f + 5.5f * ex;
+            pFill.setColor(Color.argb(Math.round(78f + 58f * ex), 210, 226, 250));
+            canvas.drawRoundRect(bx - 1.2f, cy - tickH * 0.5f, bx + 1.2f, cy + tickH * 0.5f, 1.2f, 1.2f, pFill);
+        }
+
+        // Focus / scrub outline on track
+        if (ex > 0.02f) {
+            pStroke.setColor(scrubbing
+                ? MotionKit.scaleAlpha(Color.rgb(118, 202, 255), ex)
+                : MotionKit.scaleAlpha(Color.argb(220, 255, 255, 255), ex));
+            pStroke.setStrokeWidth(scrubbing ? 2.8f : 2.2f);
+            canvas.drawRoundRect(tmpRect, r, r, pStroke);
+        }
+
+        // 4. White Circular Knob with 3-bar audio waveform glyph ("|‖|")
+        float knobR = 11.5f + 5.5f * ex;
+        // Soft drop shadow
+        pFill.setColor(Color.argb(Math.round(70f + 55f * ex), 0, 0, 0));
+        canvas.drawCircle(knobX, cy + 2.5f, knobR + 1.5f, pFill);
+        // Pure white thumb
+        pFill.setColor(Color.WHITE);
+        canvas.drawCircle(knobX, cy, knobR, pFill);
+        if (scrubbing) {
+            pStroke.setColor(Color.rgb(46, 138, 255));
+            pStroke.setStrokeWidth(3f);
+            canvas.drawCircle(knobX, cy, knobR + 1.5f, pStroke);
+        }
+        // Centered 3-bar blue waveform glyph inside knob
+        int glyphCol = scrubbing ? Color.rgb(24, 108, 255) : Color.rgb(44, 128, 248);
+        pFill.setColor(glyphCol);
+        float gw = 2.2f;
+        float gGap = 4.4f;
+        float ghMid = 5.5f + 2.8f * ex;
+        float ghSide = 3.2f + 1.8f * ex;
+        canvas.drawRoundRect(knobX - gGap - gw * 0.5f, cy - ghSide, knobX - gGap + gw * 0.5f, cy + ghSide, 1.1f, 1.1f, pFill);
+        canvas.drawRoundRect(knobX - gw * 0.5f, cy - ghMid, knobX + gw * 0.5f, cy + ghMid, 1.1f, 1.1f, pFill);
+        canvas.drawRoundRect(knobX + gGap - gw * 0.5f, cy - ghSide, knobX + gGap + gw * 0.5f, cy + ghSide, 1.1f, 1.1f, pFill);
+
+        // 5. Floating Dark Pill Time Tooltip Bubble above Knob (pops up on focus / scrub!)
+        if (ex > 0.04f) {
+            int pct = Math.round(f * 100f);
+            String tipText = scrubbing
+                ? (Models.formatTime(posMs) + " · " + pct + "%  ← → 拖动")
+                : (Models.formatTime(posMs) + " · " + pct + "%  按OK拖动");
+            setText(14f, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, ex), Paint.Align.CENTER);
+            float bw = tp.measureText(tipText) + 26f;
+            float bh = 28f;
+            float bxCenter = clamp(knobX, x1 + bw * 0.5f, x2 - bw * 0.5f);
+            float byBot = top - 10f - 6f * (1f - ex);
+            tmpRect2.set(bxCenter - bw * 0.5f, byBot - bh, bxCenter + bw * 0.5f, byBot);
+            pFill.setColor(MotionKit.scaleAlpha(Color.argb(242, 16, 22, 36), ex));
+            canvas.drawRoundRect(tmpRect2, 14f, 14f, pFill);
+            pStroke.setColor(MotionKit.scaleAlpha(scrubbing ? Color.rgb(92, 182, 255) : Color.argb(135, 160, 206, 255), ex));
+            pStroke.setStrokeWidth(1.6f);
+            canvas.drawRoundRect(tmpRect2, 14f, 14f, pStroke);
+            canvas.drawText(tipText, bxCenter, byBot - 9f, tp);
+        }
+
+        // 6. Time labels below bar
+        if (showMiniTimeLabels) {
+            setText(13f, Typeface.NORMAL, Color.argb(175, 200, 214, 238), Paint.Align.LEFT);
+            canvas.drawText(Models.formatTime(posMs), x1, cy + 28f, tp);
+            setText(13f, Typeface.NORMAL, Color.argb(175, 200, 214, 238), Paint.Align.RIGHT);
+            canvas.drawText(Models.formatTime(durMs), x2, cy + 28f, tp);
+        }
+    }
+
     private void drawQueueIcon(Canvas canvas, float cx, float cy, int color) {
         pFill.setShader(null);
         pFill.setColor(color);
@@ -2780,32 +3391,35 @@ final class CodaTvView extends View {
         }
 
         setText(34, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
-        canvas.drawText(cur == null ? "未在播放" : ellipsize(cur.name, 590), 112, 628, tp);
+        canvas.drawText(cur == null ? "未在播放" : ellipsize(cur.name, 590), 112, 610, tp);
         setText(21, Typeface.NORMAL, Color.argb(200, 230, 238, 252), Paint.Align.LEFT);
-        canvas.drawText(cur == null ? "" : ellipsize(cur.subtitle(), 590), 112, 666, tp);
+        canvas.drawText(cur == null ? "" : ellipsize(cur.subtitle(), 590), 112, 644, tp);
 
         long pos = audio.position();
         long dur = audio.duration();
-        float frac = dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f;
+        float frac = touchScrubbingNp ? touchScrubFrac : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f);
+        long displayPos = touchScrubbingNp ? Math.round(dur * frac) : pos;
         float pLeft = 112f;
         float pRight = 700f;
-        float pY = 716f;
-        pFill.setColor(Color.argb(66, 255, 255, 255));
-        canvas.drawRoundRect(pLeft, pY - 4, pRight, pY + 4, 4, 4, pFill);
-        pFill.setColor(Color.WHITE);
-        float knobX = pLeft + (pRight - pLeft) * frac;
-        canvas.drawRoundRect(pLeft, pY - 4, knobX, pY + 4, 4, 4, pFill);
-        canvas.drawCircle(knobX, pY, 8, pFill);
+        float pY = 722f;
+        boolean npSliderFoc = (focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 7);
+        drawSoundwaveSlider(
+            canvas, pLeft, pRight, pY,
+            frac, displayPos, dur,
+            npSliderExpandSpring.value,
+            npSliderFoc, npSliderFoc || touchScrubbingNp, playing,
+            false
+        );
 
         setText(16, Typeface.NORMAL, Color.argb(185, 235, 242, 255), Paint.Align.LEFT);
-        canvas.drawText(Models.formatTime(pos), pLeft, pY + 32, tp);
+        canvas.drawText(Models.formatTime(displayPos), pLeft, pY + 38, tp);
         setText(16, Typeface.NORMAL, Color.argb(185, 235, 242, 255), Paint.Align.RIGHT);
-        canvas.drawText(dur > 0 ? ("-" + Models.formatTime(Math.max(0, dur - pos))) : "0:00", pRight, pY + 32, tp);
+        canvas.drawText(dur > 0 ? ("-" + Models.formatTime(Math.max(0, dur - displayPos))) : "0:00", pRight, pY + 38, tp);
 
         String qBadge = audio.isBuffering() ? "缓冲中..." : (stream != null ? stream.badgeText() : "准备音源...");
         setText(15, Typeface.BOLD, Color.argb(235, 245, 248, 255), Paint.Align.CENTER);
         float qW = tp.measureText(qBadge) + 34;
-        RectF qRect = new RectF((pLeft + pRight) / 2f - qW / 2f, pY + 12, (pLeft + pRight) / 2f + qW / 2f, pY + 42);
+        RectF qRect = new RectF((pLeft + pRight) / 2f - qW / 2f, pY + 20, (pLeft + pRight) / 2f + qW / 2f, pY + 46);
         pFill.setColor(Color.argb(58, 255, 255, 255));
         canvas.drawRoundRect(qRect, 15, 15, pFill);
         canvas.drawText(qBadge, qRect.centerX(), qRect.centerY() + 5, tp);
@@ -3584,6 +4198,130 @@ final class CodaTvView extends View {
         canvas.restoreToCount(layer);
     }
 
+    private void drawUpdateModal(Canvas canvas, float mT) {
+        float eased = MotionKit.easeOutCubic(mT);
+        pFill.setShader(null);
+        pFill.setColor(MotionKit.scaleAlpha(Color.argb(182, 4, 6, 12), eased));
+        canvas.drawRect(0, 0, W, H, pFill);
+
+        int layer = mT < 0.99f ? canvas.saveLayerAlpha(460, 170, 1460, 890, Math.round(255f * eased)) : canvas.save();
+        float sc = 0.93f + 0.07f * eased;
+        float dy = 24f * (1f - eased);
+        canvas.translate(960f, 530f + dy);
+        canvas.scale(sc, sc);
+        canvas.translate(-960f, -530f);
+
+        tmpRect.set(500, 200, 1420, 860);
+        pFill.setColor(Color.rgb(18, 24, 38));
+        canvas.drawRoundRect(tmpRect, 30, 30, pFill);
+        pStroke.setColor(Color.argb(96, 98, 180, 255));
+        pStroke.setStrokeWidth(2.2f);
+        canvas.drawRoundRect(tmpRect, 30, 30, pStroke);
+
+        AppUpdater.UpdateInfo info = availableUpdate;
+        String verTitle = info != null ? ("发现新版本  v" + info.versionName) : "软件更新";
+        setText(32, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+        canvas.drawText(verTitle, 552, 268, tp);
+
+        // Version transition pill
+        String verDiff = "v" + appVersionText + "  →  v" + (info != null ? info.versionName : appVersionText);
+        if (info != null && info.sizeBytes > 0) {
+            verDiff += "   ·   " + AppUpdater.formatBytes(info.sizeBytes);
+        }
+        setText(16, Typeface.BOLD, Color.rgb(112, 198, 255), Paint.Align.LEFT);
+        canvas.drawText(verDiff, 552, 306, tp);
+
+        if (info != null && !info.sourceLabel.isEmpty()) {
+            setText(15, Typeface.BOLD, Color.rgb(92, 232, 152), Paint.Align.RIGHT);
+            canvas.drawText("通道：" + info.sourceLabel, 1368, 266, tp);
+        }
+
+        // Release notes box
+        tmpRect2.set(552, 334, 1368, 600);
+        pFill.setColor(Color.argb(135, 12, 17, 28));
+        canvas.drawRoundRect(tmpRect2, 20, 20, pFill);
+        pStroke.setColor(Color.argb(40, 255, 255, 255));
+        pStroke.setStrokeWidth(1.4f);
+        canvas.drawRoundRect(tmpRect2, 20, 20, pStroke);
+
+        setText(16, Typeface.BOLD, Color.argb(185, 196, 214, 240), Paint.Align.LEFT);
+        canvas.drawText("更新内容", 580, 370, tp);
+
+        String notes = (info != null && !info.releaseNotes.isEmpty()) ? info.releaseNotes : "性能优化与体验提升";
+        String[] rawLines = notes.split("\n");
+        setText(18, Typeface.NORMAL, Color.argb(235, 236, 244, 255), Paint.Align.LEFT);
+        float ny = 408f;
+        int shown = 0;
+        for (String line : rawLines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            canvas.drawText(ellipsize(trimmed, 760f), 580, ny, tp);
+            ny += 34f;
+            shown++;
+            if (shown >= 5) break;
+        }
+
+        // Progress bar area (y = 626..704)
+        float frac = (updateTotalBytes > 0L) ? clamp((float) updateDlBytes / updateTotalBytes, 0f, 1f) : (updateReadyToInstall ? 1f : 0f);
+        if (updateDownloading || updateReadyToInstall || !updateStatusLine.isEmpty()) {
+            tmpRect2.set(552, 636, 1368, 656);
+            pFill.setColor(Color.argb(82, 255, 255, 255));
+            canvas.drawRoundRect(tmpRect2, 10, 10, pFill);
+            if (frac > 0.005f) {
+                float fillW = Math.max(20f, (1368f - 552f) * frac);
+                tmpRect2.set(552, 636, 552 + fillW, 656);
+                pFill.setShader(new LinearGradient(552, 636, 552 + fillW, 656,
+                    Color.rgb(52, 148, 255), Color.rgb(66, 224, 152), Shader.TileMode.CLAMP));
+                canvas.drawRoundRect(tmpRect2, 10, 10, pFill);
+                pFill.setShader(null);
+            }
+            String leftStat = updateStatusLine.isEmpty() ? "准备下载..." : updateStatusLine;
+            String rightStat = updateDownloading
+                ? (Math.round(frac * 100f) + "%  ·  " + AppUpdater.formatBytes(updateDlBytes)
+                    + (updateSpeedBytes > 0 ? ("  ·  " + AppUpdater.formatBytes(updateSpeedBytes) + "/s") : ""))
+                : (updateReadyToInstall ? "下载完成，可立即安装" : "");
+            setText(16, Typeface.BOLD, Color.argb(225, 212, 228, 252), Paint.Align.LEFT);
+            canvas.drawText(ellipsize(leftStat, 460f), 552, 690, tp);
+            setText(16, Typeface.BOLD, Color.rgb(118, 198, 255), Paint.Align.RIGHT);
+            canvas.drawText(rightStat, 1368, 690, tp);
+        } else {
+            setText(16, Typeface.NORMAL, Color.argb(175, 192, 208, 234), Paint.Align.LEFT);
+            canvas.drawText("下载完成后将自动拉起系统安装界面，覆盖升级保留全部账号与歌单数据", 552, 668, tp);
+        }
+
+        // Action Buttons (y = 736..806)
+        String primaryLabel = updateDownloading ? "取消下载" : (updateReadyToInstall ? "立即安装" : "立即下载并安装");
+        String secondaryLabel = updateDownloading ? "后台下载" : "稍后再说";
+        String[] btns = {primaryLabel, secondaryLabel};
+        float[] bx = {552f, 976f};
+        float bw = 392f;
+        for (int i = 0; i < 2; i++) {
+            boolean foc = (updateDialogBtnIdx == i);
+            String bKey = "upd_btn:" + i;
+            float ft = focusTracker.get(bKey, foc);
+            float ps = itemPressScale(bKey, frameNowMs);
+            float cx = bx[i] + bw * 0.5f;
+            float cy = 771f;
+            canvas.save();
+            canvas.translate(cx, cy - 3f * ft);
+            float bsc = (1f + 0.025f * ft) * ps;
+            canvas.scale(bsc, bsc);
+            canvas.translate(-cx, -cy);
+
+            tmpRect2.set(bx[i], 736f, bx[i] + bw, 806f);
+            int idleBg = (i == 0) ? Color.argb(195, 34, 108, 232) : Color.argb(120, 34, 42, 60);
+            int focBg = (i == 0 && updateDownloading) ? Color.rgb(214, 68, 76) : Color.rgb(46, 136, 255);
+            pFill.setColor(MotionKit.lerpColor(idleBg, focBg, ft));
+            canvas.drawRoundRect(tmpRect2, 20, 20, pFill);
+            if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect2, 20, ft);
+            setText(21, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
+            canvas.drawText(btns[i], cx, 779f, tp);
+            canvas.restore();
+        }
+
+        canvas.restoreToCount(layer);
+    }
+
     private void drawToast(Canvas canvas, long now) {
         // Nimble toast ("提示轻快"): 220ms back-pop in, 260ms soft fade out
         float inT = MotionKit.clamp01((now - toastStartMs) / 220f);
@@ -3667,6 +4405,10 @@ final class CodaTvView extends View {
                 return true;
             }
             if (focusZone == FocusZone.MINI_BAR) {
+                if (miniBarScrubbing) {
+                    miniBarScrubbing = false;
+                    return true;
+                }
                 focusZone = FocusZone.CONTENT;
                 return true;
             }
@@ -3749,6 +4491,29 @@ final class CodaTvView extends View {
             }
             return true;
         }
+        if (modal == ModalType.UPDATE_DIALOG) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && updateDialogBtnIdx > 0) {
+                updateDialogBtnIdx = 0;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && updateDialogBtnIdx < 1) {
+                updateDialogBtnIdx = 1;
+                return true;
+            }
+            if (isConfirm(keyCode)) {
+                if (updateDialogBtnIdx == 0) {
+                    if (updateDownloading) {
+                        host.onCancelUpdateDownload();
+                    } else {
+                        host.onStartUpdateDownload();
+                    }
+                } else {
+                    closeModalSmooth();
+                }
+                return true;
+            }
+            return true;
+        }
         return false;
     }
 
@@ -3812,25 +4577,35 @@ final class CodaTvView extends View {
         }
 
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            if (npControlFocus >= 5) npControlFocus = (npControlFocus == 5) ? 1 : 3;
-            else {
+            if (npControlFocus >= 5 && npControlFocus <= 6) {
+                npControlFocus = (npControlFocus == 5) ? 1 : 3;
+            } else if (npControlFocus <= 4) {
+                npControlFocus = 7; // Move focus directly onto the interactive 01 Soundwave Seekbar!
+            } else {
                 focusZone = FocusZone.NOW_PLAYING_RIGHT;
                 resetRightPanelFocus();
             }
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            if (npControlFocus <= 4) npControlFocus = npControlFocus <= 2 ? 5 : 6;
+            if (npControlFocus == 7) npControlFocus = 2;
+            else if (npControlFocus <= 4) npControlFocus = npControlFocus <= 2 ? 5 : 6;
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-            if (npControlFocus > 0 && npControlFocus <= 4) npControlFocus--;
+            if (npControlFocus == 7) {
+                host.onSeekBy(-8_000L);
+                lastScrubActionMs = SystemClock.uptimeMillis();
+            } else if (npControlFocus > 0 && npControlFocus <= 4) npControlFocus--;
             else if (npControlFocus == 6) npControlFocus = 5;
             else host.onSeekBy(-10_000L);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            if (npControlFocus < 4) npControlFocus++;
+            if (npControlFocus == 7) {
+                host.onSeekBy(8_000L);
+                lastScrubActionMs = SystemClock.uptimeMillis();
+            } else if (npControlFocus < 4) npControlFocus++;
             else if (npControlFocus == 5) npControlFocus = 6;
             else {
                 focusZone = FocusZone.NOW_PLAYING_RIGHT;
@@ -3850,6 +4625,7 @@ final class CodaTvView extends View {
                     resetRightPanelFocus();
                     break;
                 case 6: host.onRequestSourcePicker(); break;
+                case 7: host.onTogglePlayPause(); break;
             }
             return true;
         }
@@ -3887,16 +4663,12 @@ final class CodaTvView extends View {
 
     private boolean handleSidebarKey(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            int prev = sidebarFocus;
             sidebarFocus = Math.max(NAV_ACCOUNT, sidebarFocus - 1);
-            if (sidebarFocus != prev) sidebarFocusPill.pos.impulse(-130f);
             if (sidebarFocus != NAV_ACCOUNT) switchToTab(sidebarFocus);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            int prev = sidebarFocus;
             sidebarFocus = Math.min(NAV_SETTINGS, sidebarFocus + 1);
-            if (sidebarFocus != prev) sidebarFocusPill.pos.impulse(130f);
             if (sidebarFocus != NAV_ACCOUNT) switchToTab(sidebarFocus);
             return true;
         }
@@ -3944,6 +4716,28 @@ final class CodaTvView extends View {
     }
 
     private boolean handleMiniBarKey(int keyCode) {
+        if (miniBarScrubbing) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                host.onSeekBy(-8_000L);
+                lastScrubActionMs = SystemClock.uptimeMillis();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                host.onSeekBy(8_000L);
+                lastScrubActionMs = SystemClock.uptimeMillis();
+                return true;
+            }
+            if (isConfirm(keyCode) || keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                miniBarScrubbing = false;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                miniBarScrubbing = false;
+                focusZone = FocusZone.CONTENT;
+                return true;
+            }
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
             focusZone = FocusZone.CONTENT;
             return true;
@@ -3954,18 +4748,27 @@ final class CodaTvView extends View {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            if (miniBarFocus < 6) miniBarFocus++;
+            if (miniBarFocus < 7) miniBarFocus++;
             return true;
         }
         if (isConfirm(keyCode)) {
             switch (miniBarFocus) {
                 case 0: setFullscreenNowPlaying(true); break;
-                case 1: host.onPrevTrack(); break;
-                case 2: host.onTogglePlayPause(); break;
-                case 3: host.onNextTrack(); break;
-                case 4: host.onToggleLikeCurrent(); break;
-                case 5: host.onRequestSourcePicker(); break;
-                case 6: openQueueDrawer(); break;
+                case 1:
+                    if (activeDisplayTrack() == null || audio.duration() <= 0) {
+                        showToast("请先播放一首歌曲后再拖动进度");
+                    } else {
+                        miniBarScrubbing = true;
+                        lastScrubActionMs = SystemClock.uptimeMillis();
+                        showToast("音浪进度拖动模式：按 ← → 调节进度，OK 确认");
+                    }
+                    break;
+                case 2: host.onPrevTrack(); break;
+                case 3: host.onTogglePlayPause(); break;
+                case 4: host.onNextTrack(); break;
+                case 5: host.onToggleLikeCurrent(); break;
+                case 6: host.onRequestSourcePicker(); break;
+                case 7: openQueueDrawer(); break;
             }
             return true;
         }
@@ -3980,10 +4783,61 @@ final class CodaTvView extends View {
             case NAV_SEARCH: return handleSearchKey(keyCode);
             case NAV_COVERFLOW: return handleCoverFlowKey(keyCode);
             case NAV_LIKED: return handleLikedKey(keyCode);
+            case NAV_STATS: return handleStatsKey(keyCode);
             case NAV_MY_LIBRARY: return handleMyLibKey(keyCode);
             case NAV_SETTINGS: return handleSettingsKey(keyCode);
             default: return false;
         }
+    }
+
+    private boolean handleStatsKey(int keyCode) {
+        if (statsFocusArea == 0) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                if (statsDayIdx > 0) statsDayIdx--;
+                else statsFocusArea = 1;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (statsDayIdx < 6) statsDayIdx++;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                focusZone = FocusZone.MINI_BAR;
+                return true;
+            }
+            if (isConfirm(keyCode)) {
+                Models.ListeningStats st = client.getListeningStats();
+                if (!st.recentDays.isEmpty()) {
+                    Models.DayStat d = st.recentDays.get(clampInt(statsDayIdx, 0, st.recentDays.size() - 1));
+                    showToast(d.dateKey + "（" + d.weekday + "）：听歌 " + formatDurationShort(d.seconds) + " · " + d.playCount + " 首");
+                }
+                return true;
+            }
+        } else {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                moveFocusToSidebar();
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                statsFocusArea = 0;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                focusZone = FocusZone.MINI_BAR;
+                return true;
+            }
+            if (isConfirm(keyCode)) {
+                if (!neteaseLoggedIn) {
+                    host.onRequestLoginChannel(Models.LoginChannel.NETEASE);
+                } else if (activeDisplayTrack() != null) {
+                    setFullscreenNowPlaying(true);
+                } else {
+                    host.onStartPersonalFm();
+                }
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean handleHomeKey(int keyCode) {
@@ -4496,18 +5350,19 @@ final class CodaTvView extends View {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            if (settingsIdx < 5) settingsIdx++;
+            if (settingsIdx < 6) settingsIdx++;
             else focusZone = FocusZone.MINI_BAR;
             return true;
         }
         if (isConfirm(keyCode)) {
             switch (settingsIdx) {
-                case 0: host.onCycleSourceMode(); break;
-                case 1: host.onCycleQuality(); break;
-                case 2: host.onToggleAmll(); break;
-                case 3: host.onRequestCustomSourceInput(); break;
-                case 4: host.onPickLocalAudio(); break;
-                case 5: host.onRequestLoginChannel(activeLoginChannel); break;
+                case 0: host.onCheckForUpdates(true); break;
+                case 1: host.onCycleSourceMode(); break;
+                case 2: host.onCycleQuality(); break;
+                case 3: host.onToggleAmll(); break;
+                case 4: host.onRequestCustomSourceInput(); break;
+                case 5: host.onPickLocalAudio(); break;
+                case 6: host.onRequestLoginChannel(activeLoginChannel); break;
             }
             return true;
         }
@@ -4566,9 +5421,60 @@ final class CodaTvView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (event.getAction() != MotionEvent.ACTION_UP) return true;
         float lx = event.getX() / Math.max(0.01f, viewScaleX);
         float ly = event.getY() / Math.max(0.01f, viewScaleY);
+        int action = event.getAction();
+
+        // Direct smooth touch/mouse dragging on Full-Screen Now Playing & Mini-Bar Soundwave Seekbars!
+        if (modal == ModalType.NONE) {
+            if (nowPlayingFullscreen) {
+                if (action == MotionEvent.ACTION_DOWN && ly >= 686 && ly <= 758 && lx >= 96 && lx <= 716) {
+                    touchScrubbingNp = true;
+                    touchScrubFrac = clamp((lx - 112f) / (700f - 112f), 0f, 1f);
+                    lastScrubActionMs = SystemClock.uptimeMillis();
+                    invalidate();
+                    return true;
+                }
+                if (touchScrubbingNp && action == MotionEvent.ACTION_MOVE) {
+                    touchScrubFrac = clamp((lx - 112f) / (700f - 112f), 0f, 1f);
+                    lastScrubActionMs = SystemClock.uptimeMillis();
+                    invalidate();
+                    return true;
+                }
+                if (touchScrubbingNp && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                    touchScrubbingNp = false;
+                    long dur = audio.duration();
+                    if (dur > 0) host.onSeekTo(Math.round(dur * touchScrubFrac));
+                    invalidate();
+                    return true;
+                }
+            } else {
+                float shiftX = browseContentShiftX();
+                float adjX = lx - shiftX;
+                if (action == MotionEvent.ACTION_DOWN && ly >= 962 && ly <= 1044 && adjX >= 848 && adjX <= 1296) {
+                    touchScrubbingMini = true;
+                    touchScrubFrac = clamp((adjX - 858f) / (1284f - 858f), 0f, 1f);
+                    lastScrubActionMs = SystemClock.uptimeMillis();
+                    invalidate();
+                    return true;
+                }
+                if (touchScrubbingMini && action == MotionEvent.ACTION_MOVE) {
+                    touchScrubFrac = clamp((adjX - 858f) / (1284f - 858f), 0f, 1f);
+                    lastScrubActionMs = SystemClock.uptimeMillis();
+                    invalidate();
+                    return true;
+                }
+                if (touchScrubbingMini && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+                    touchScrubbingMini = false;
+                    long dur = audio.duration();
+                    if (dur > 0) host.onSeekTo(Math.round(dur * touchScrubFrac));
+                    invalidate();
+                    return true;
+                }
+            }
+        }
+
+        if (action != MotionEvent.ACTION_UP) return true;
         if (modal == ModalType.LOGIN_QR) {
             if (ly >= 198 && ly <= 268) {
                 Models.LoginChannel[] all = Models.LoginChannel.values();
@@ -4581,6 +5487,20 @@ final class CodaTvView extends View {
                 }
             } else {
                 host.onCancelLoginPolling();
+                closeModalSmooth();
+            }
+            invalidate();
+            return true;
+        }
+        if (modal == ModalType.UPDATE_DIALOG) {
+            if (ly >= 730 && ly <= 812 && lx >= 546 && lx <= 948) {
+                updateDialogBtnIdx = 0;
+                if (updateDownloading) host.onCancelUpdateDownload();
+                else host.onStartUpdateDownload();
+            } else if (ly >= 730 && ly <= 812 && lx >= 970 && lx <= 1372) {
+                updateDialogBtnIdx = 1;
+                closeModalSmooth();
+            } else if (lx < 500 || lx > 1420 || ly < 200 || ly > 860) {
                 closeModalSmooth();
             }
             invalidate();
@@ -4613,26 +5533,26 @@ final class CodaTvView extends View {
             invalidate();
             return true;
         }
-        if (lx <= 304) {
-            if (ly >= 122 && ly <= 202) host.onRequestLoginChannel(activeLoginChannel);
-            else if (ly >= 256 && ly <= 312) switchToTab(NAV_HOME);
-            else if (ly >= 324 && ly <= 380) switchToTab(NAV_COVERFLOW);
-            else if (ly >= 392 && ly <= 448) switchToTab(NAV_EXPLORE);
-            else if (ly >= 460 && ly <= 516) switchToTab(NAV_SEARCH);
-            else if (ly >= 574 && ly <= 630) switchToTab(NAV_LIKED);
-            else if (ly >= 642 && ly <= 698) switchToTab(NAV_MY_LIBRARY);
-            else if (ly >= 710 && ly <= 766) switchToTab(NAV_SETTINGS);
+        float sbRight = 28f + 88f + (276f - 88f) * MotionKit.clamp01(sidebarExpandSpring.value);
+        if (lx <= sbRight + 10f) {
+            int clickedIdx = clampInt(Math.round(sidebarIslandSpring.value + (ly - 480f) / 74f), 0, SIDEBAR_COUNT - 1);
+            if (clickedIdx == NAV_ACCOUNT) host.onRequestLoginChannel(activeLoginChannel);
+            else {
+                sidebarFocus = clickedIdx;
+                switchToTab(clickedIdx);
+            }
             invalidate();
             return true;
         }
-        if (ly >= 956 && ly <= 1052 && lx >= 336) {
-            if (lx <= 840) setFullscreenNowPlaying(true);
-            else if (lx >= 1315 && lx < 1380) host.onPrevTrack();
-            else if (lx >= 1380 && lx < 1450) host.onTogglePlayPause();
-            else if (lx >= 1450 && lx < 1520) host.onNextTrack();
-            else if (lx >= 1520 && lx < 1590) host.onToggleLikeCurrent();
-            else if (lx >= 1590 && lx < 1682) host.onRequestSourcePicker();
-            else if (lx >= 1682) openQueueDrawer();
+        float adjX = lx - browseContentShiftX();
+        if (ly >= 956 && ly <= 1052 && adjX >= 336) {
+            if (adjX <= 840) setFullscreenNowPlaying(true);
+            else if (adjX >= 1315 && adjX < 1380) host.onPrevTrack();
+            else if (adjX >= 1380 && adjX < 1450) host.onTogglePlayPause();
+            else if (adjX >= 1450 && adjX < 1520) host.onNextTrack();
+            else if (adjX >= 1520 && adjX < 1590) host.onToggleLikeCurrent();
+            else if (adjX >= 1590 && adjX < 1682) host.onRequestSourcePicker();
+            else if (adjX >= 1682) openQueueDrawer();
             invalidate();
             return true;
         }
@@ -4818,6 +5738,8 @@ final class CodaTvView extends View {
                 return "sr:" + searchResultIdx;
             case NAV_LIKED:
                 return likedFocusArea == 0 ? ("lk_tab:" + likedSubTab) : ("lk:" + likedSubTab + ":" + likedListIdx);
+            case NAV_STATS:
+                return statsFocusArea == 0 ? ("st_day:" + statsDayIdx) : "st_btn";
             case NAV_MY_LIBRARY:
                 if (myLibFocusArea == 0) return "ml_tab:" + myLibSubTab;
                 return myLibSubTab <= 2 ? ("ml:" + myLibSubTab + ":" + myLibItemIdx) : ("ml_loc:" + myLibItemIdx);

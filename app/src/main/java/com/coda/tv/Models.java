@@ -637,6 +637,71 @@ final class Models {
         }
     }
 
+    static final class DayStat {
+        final String dateKey;
+        final String dayNum;
+        final String weekday;
+        final long seconds;
+        final int playCount;
+        final List<String> songs;
+
+        DayStat(String dateKey, String dayNum, String weekday, long seconds, int playCount, List<String> songs) {
+            this.dateKey = safe(dateKey);
+            this.dayNum = safe(dayNum);
+            this.weekday = safe(weekday);
+            this.seconds = Math.max(0L, seconds);
+            this.playCount = Math.max(0, playCount);
+            this.songs = songs == null ? Collections.emptyList() : songs;
+        }
+    }
+
+    static final class TopTrackStat {
+        final String name;
+        final String artist;
+        final Platform platform;
+        final int plays;
+        final long seconds;
+
+        TopTrackStat(String name, String artist, Platform platform, int plays, long seconds) {
+            this.name = safe(name, "未知歌曲");
+            this.artist = safe(artist, "未知歌手");
+            this.platform = platform == null ? Platform.NETEASE : platform;
+            this.plays = Math.max(0, plays);
+            this.seconds = Math.max(0L, seconds);
+        }
+    }
+
+    static final class ListeningStats {
+        final long totalSeconds;
+        final long todaySeconds;
+        final long weekSeconds;
+        final int totalPlays;
+        final int neteaseScrobbled;
+        final List<DayStat> recentDays;
+        final Map<String, Long> platformSeconds;
+        final List<TopTrackStat> topTracks;
+
+        ListeningStats(
+            long totalSeconds,
+            long todaySeconds,
+            long weekSeconds,
+            int totalPlays,
+            int neteaseScrobbled,
+            List<DayStat> recentDays,
+            Map<String, Long> platformSeconds,
+            List<TopTrackStat> topTracks
+        ) {
+            this.totalSeconds = Math.max(0L, totalSeconds);
+            this.todaySeconds = Math.max(0L, todaySeconds);
+            this.weekSeconds = Math.max(0L, weekSeconds);
+            this.totalPlays = Math.max(0, totalPlays);
+            this.neteaseScrobbled = Math.max(0, neteaseScrobbled);
+            this.recentDays = recentDays == null ? Collections.emptyList() : recentDays;
+            this.platformSeconds = platformSeconds == null ? new LinkedHashMap<>() : platformSeconds;
+            this.topTracks = topTracks == null ? Collections.emptyList() : topTracks;
+        }
+    }
+
     static String safe(String value) {
         return value == null ? "" : value.trim();
     }

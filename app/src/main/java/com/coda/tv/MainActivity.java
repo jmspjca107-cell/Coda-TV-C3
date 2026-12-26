@@ -27,17 +27,21 @@ import android.widget.FrameLayout;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends AppCompatActivity implements CodaTvView.Host, AudioEngine.Listener, LanCompanionServer.Listener {
     private static final int PICK_LOCAL_AUDIO = 6101;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService ioPool = Executors.newSingleThreadExecutor();
+    private final ExecutorService updatePool = Executors.newSingleThreadExecutor();
+    private final AppUpdater appUpdater = new AppUpdater();
     private final Random random = new Random();
     private final List<Models.Track> queue = new ArrayList<>();
 
@@ -66,6 +70,16 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     private long lastExitPressAt = 0;
     private boolean destroyed = false;
 
+    private Models.Track activeListeningTrack = null;
+    private long activeTrackAccumulatedSec = 0L;
+    private boolean activeTrackScrobbled = false;
+
+    private AppUpdater.UpdateInfo latestUpdateInfo = null;
+    private File downloadedUpdateApk = null;
+    private boolean updateDownloading = false;
+    private boolean waitingInstallPermission = false;
+    private AtomicBoolean updateCancelFlag = new AtomicBoolean(false);
+
     private final Runnable periodicStateSaver = new Runnable() {
         @Override
         public void run() {
@@ -74,6 +88,37 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             main.postDelayed(this, 10_000L);
         }
     };
+
+    private final Runnable listeningStatsTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed) return;
+            if (audio != null && audio.isPlaying()) {
+                Models.Track cur = audio.currentTrack();
+                if (cur != null) {
+                    if (activeListeningTrack == null || !cur.id.equals(activeListeningTrack.id)) {
+                        activeListeningTrack = cur;
+                        activeTrackAccumulatedSec = 0L;
+                        activeTrackScrobbled = false;
+                    }
+                    client.recordListeningDelta(cur, 5L, false);
+                    activeTrackAccumulatedSec += 5L;
+                    if (!activeTrackScrobbled && activeTrackAccumulatedSec >= 45L && neteaseLoggedIn) {
+                        activeTrackScrobbled = true;
+                        client.reportNeteaseScrobble(cur, activeTrackAccumulatedSec, null);
+                    }
+                }
+            }
+            main.postDelayed(this, 5_000L);
+        }
+    };
+
+    private void flushScrobbleForActiveTrack() {
+        if (activeListeningTrack != null && !activeTrackScrobbled && activeTrackAccumulatedSec >= 25L && neteaseLoggedIn) {
+            activeTrackScrobbled = true;
+            client.reportNeteaseScrobble(activeListeningTrack, activeTrackAccumulatedSec, null);
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -85,6 +130,7 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         client = new MultiPlatformClient(this);
         audio = new AudioEngine(this, this);
         tvView = new CodaTvView(this, this, audio, client);
+        tvView.setAppVersionText(AppUpdater.getCurrentVersionName(this));
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.rgb(10, 13, 20));
@@ -106,6 +152,10 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         startLanCompanion();
         bootstrapInitialContent();
         main.postDelayed(periodicStateSaver, 10_000L);
+        main.postDelayed(listeningStatsTicker, 5_000L);
+        main.postDelayed(() -> {
+            if (!destroyed) onCheckForUpdates(false);
+        }, 3_500L);
     }
 
     private void persistPlaybackState(boolean syncCommit) {
@@ -539,12 +589,17 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
 
     private void startPlayingQueueIndex(int idx, Models.Platform forcedPlatform, long resumePosMs) {
         if (idx < 0 || idx >= queue.size()) return;
+        flushScrobbleForActiveTrack();
         queueIndex = idx;
         Models.Track track = queue.get(idx);
         playbackGeneration++;
         int gen = playbackGeneration;
 
+        activeListeningTrack = track;
+        activeTrackAccumulatedSec = 0L;
+        activeTrackScrobbled = false;
         client.recordRecentPlay(track);
+        client.recordListeningDelta(track, 0L, true);
         tvView.setQueueState(queue, queueIndex, playMode);
         tvView.setNowPlayingTrack(track);
         client.savePlaybackSnapshot(queue, queueIndex, resumePosMs, playMode, tvView.isFullscreenNowPlaying(), false);
@@ -1017,6 +1072,7 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     @Override
     public void onPlaybackEnded() {
         if (destroyed || queue.isEmpty()) return;
+        flushScrobbleForActiveTrack();
         if (playMode == Models.PlayMode.SINGLE) {
             audio.seekTo(0);
             if (!audio.isPlaying()) audio.toggle();
@@ -1146,6 +1202,123 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     @Override
     public String getCustomSourceUrl() {
         return client == null ? "" : client.getCustomSourceUrl();
+    }
+
+    // ---- In-App OTA Update ----
+
+    @Override
+    public void onCheckForUpdates(boolean userInitiated) {
+        if (updateDownloading) {
+            if (userInitiated && latestUpdateInfo != null) {
+                tvView.setUpdateAvailable(latestUpdateInfo, true);
+            }
+            return;
+        }
+        if (userInitiated) {
+            tvView.setUpdateChecking(true);
+            tvView.showToast("正在检查新版本...");
+        }
+        int curCode = AppUpdater.getCurrentVersionCode(this);
+        updatePool.execute(() -> {
+            AppUpdater.UpdateInfo info = appUpdater.checkLatestUpdate();
+            main.post(() -> {
+                if (destroyed) return;
+                tvView.setUpdateChecking(false);
+                if (info == null) {
+                    if (userInitiated) {
+                        tvView.showToast("检查更新失败，请确认投影仪网络畅通");
+                    }
+                    return;
+                }
+                if (info.versionCode > curCode) {
+                    latestUpdateInfo = info;
+                    boolean alreadyReady = downloadedUpdateApk != null
+                        && downloadedUpdateApk.exists()
+                        && downloadedUpdateApk.getName().contains(info.versionName);
+                    tvView.setUpdateProgress(false, alreadyReady ? downloadedUpdateApk.length() : 0L,
+                        info.sizeBytes, 0L, alreadyReady ? "安装包已就绪" : "", alreadyReady);
+                    tvView.setUpdateAvailable(info, userInitiated);
+                    if (!userInitiated) {
+                        tvView.showToast("发现新版本 v" + info.versionName + "，前往「音源与设置」一键更新");
+                    }
+                } else {
+                    latestUpdateInfo = null;
+                    tvView.setUpdateAvailable(null, false);
+                    if (userInitiated) {
+                        tvView.showToast("当前已是最新版本 v" + AppUpdater.getCurrentVersionName(this));
+                    }
+                }
+            });
+        });
+    }
+
+    @Override
+    public void onStartUpdateDownload() {
+        if (latestUpdateInfo == null) {
+            onCheckForUpdates(true);
+            return;
+        }
+        if (downloadedUpdateApk != null && downloadedUpdateApk.exists()
+            && downloadedUpdateApk.getName().contains(latestUpdateInfo.versionName)) {
+            triggerApkInstall(downloadedUpdateApk);
+            return;
+        }
+        if (updateDownloading) return;
+        updateDownloading = true;
+        updateCancelFlag = new AtomicBoolean(false);
+        AppUpdater.UpdateInfo target = latestUpdateInfo;
+        AtomicBoolean flag = updateCancelFlag;
+        tvView.setUpdateProgress(true, 0L, target.sizeBytes, 0L, "正在连接加速下载节点...", false);
+        updatePool.execute(() -> {
+            try {
+                File apk = appUpdater.downloadUpdate(this, target, (dl, total, speed, node) -> main.post(() -> {
+                    if (!destroyed && updateDownloading) {
+                        tvView.setUpdateProgress(true, dl, total, speed, node, false);
+                    }
+                }), flag);
+                main.post(() -> {
+                    updateDownloading = false;
+                    if (destroyed) return;
+                    downloadedUpdateApk = apk;
+                    tvView.setUpdateProgress(false, apk.length(), apk.length(), 0L, "校验通过，正在启动安装...", true);
+                    triggerApkInstall(apk);
+                });
+            } catch (InterruptedException ie) {
+                main.post(() -> {
+                    updateDownloading = false;
+                    if (destroyed) return;
+                    tvView.setUpdateProgress(false, 0L, target.sizeBytes, 0L, "已取消下载", false);
+                    tvView.showToast("已取消更新下载");
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    updateDownloading = false;
+                    if (destroyed) return;
+                    String msg = e.getMessage() == null ? "网络异常" : e.getMessage();
+                    tvView.setUpdateProgress(false, 0L, target.sizeBytes, 0L, "下载失败：" + msg, false);
+                    tvView.showToast("下载更新失败：" + msg);
+                });
+            }
+        });
+    }
+
+    @Override
+    public void onCancelUpdateDownload() {
+        updateCancelFlag.set(true);
+    }
+
+    private void triggerApkInstall(File apk) {
+        try {
+            boolean launched = AppUpdater.installApk(this, apk);
+            if (!launched) {
+                waitingInstallPermission = true;
+                tvView.showToast("请在系统设置开启「允许安装未知应用」，返回后自动继续安装");
+            } else {
+                waitingInstallPermission = false;
+            }
+        } catch (Exception e) {
+            tvView.showToast("拉起系统安装器失败：" + (e.getMessage() == null ? "请重试" : e.getMessage()));
+        }
     }
 
     // ---- Activity Results & Fixed System IME Dialog ----
@@ -1314,6 +1487,17 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         super.onResume();
         hideSystemUi();
         if (tvView != null) tvView.requestFocus();
+        if (waitingInstallPermission && downloadedUpdateApk != null && downloadedUpdateApk.exists()) {
+            waitingInstallPermission = false;
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O
+                || getPackageManager().canRequestPackageInstalls()) {
+                main.postDelayed(() -> {
+                    if (!destroyed && downloadedUpdateApk != null && downloadedUpdateApk.exists()) {
+                        triggerApkInstall(downloadedUpdateApk);
+                    }
+                }, 300L);
+            }
+        }
     }
 
     @Override
@@ -1331,13 +1515,17 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     @Override
     protected void onDestroy() {
         persistPlaybackState(true);
+        flushScrobbleForActiveTrack();
         destroyed = true;
         main.removeCallbacks(periodicStateSaver);
+        main.removeCallbacks(listeningStatsTicker);
         loginGeneration++;
         if (qishuiSession != null) qishuiSession.destroy();
         if (lanServer != null) lanServer.stop();
         if (audio != null) audio.release();
         if (client != null) client.shutdown();
+        updateCancelFlag.set(true);
+        updatePool.shutdownNow();
         ioPool.shutdownNow();
         super.onDestroy();
     }
