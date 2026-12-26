@@ -65,6 +65,10 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     private String qqNickname = "";
     private boolean qishuiLoggedIn = false;
     private String qishuiNickname = "";
+    private boolean kugouLoggedIn = false;
+    private String kugouNickname = "";
+    private boolean kuwoLoggedIn = false;
+    private String kuwoNickname = "";
     private List<Models.Playlist> cachedQqPlaylists = new ArrayList<>();
 
     private long lastExitPressAt = 0;
@@ -208,7 +212,9 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         tvView.setAccountStates(
             neteaseLoggedIn, neteaseNickname,
             qqLoggedIn, qqNickname,
-            qishuiLoggedIn, qishuiNickname
+            qishuiLoggedIn, qishuiNickname,
+            kugouLoggedIn, kugouNickname,
+            kuwoLoggedIn, kuwoNickname
         );
     }
 
@@ -218,6 +224,10 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         qqNickname = client.getQqNickname();
         qishuiLoggedIn = client.isQishuiLoggedIn();
         qishuiNickname = client.getQishuiNickname();
+        kugouLoggedIn = client.isKugouLoggedIn();
+        kugouNickname = client.getKugouNickname();
+        kuwoLoggedIn = client.isKuwoLoggedIn();
+        kuwoNickname = client.getKuwoNickname();
         syncAccountStatesToView();
 
         // Instant cold-start hydration from local disk cache (<20ms, zero blank wait!)
@@ -776,8 +786,11 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         boolean already;
         if (channel == Models.LoginChannel.NETEASE) already = neteaseLoggedIn;
         else if (channel == Models.LoginChannel.QISHUI) already = qishuiLoggedIn;
+        else if (channel == Models.LoginChannel.KUGOU) already = kugouLoggedIn;
+        else if (channel == Models.LoginChannel.KUWO) already = kuwoLoggedIn;
         else already = qqLoggedIn;
         if (already) return;
+        if (channel == Models.LoginChannel.KUWO) return;
 
         int gen = loginGeneration;
         if (channel == Models.LoginChannel.QISHUI) {
@@ -893,6 +906,11 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
                             syncAccountStatesToView();
                             tvView.onLoginSuccessAndCloseModal(qr.channel, neteaseNickname);
                             if (!neteaseUserId.isEmpty()) refreshNeteaseUserPlaylists();
+                        } else if (qr.channel == Models.LoginChannel.KUGOU) {
+                            kugouLoggedIn = true;
+                            kugouNickname = value.nickname.isEmpty() ? client.getKugouNickname() : value.nickname;
+                            syncAccountStatesToView();
+                            tvView.onLoginSuccessAndCloseModal(qr.channel, kugouNickname);
                         } else {
                             qqLoggedIn = true;
                             qqNickname = value.nickname.isEmpty() ? client.getQqNickname() : value.nickname;
@@ -941,6 +959,16 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             qishuiNickname = "";
             tvView.setQishuiUserPlaylists(new ArrayList<>());
             tvView.showToast("已退出汽水音乐账号");
+        } else if (channel == Models.LoginChannel.KUGOU) {
+            client.logoutKugou();
+            kugouLoggedIn = false;
+            kugouNickname = "";
+            tvView.showToast("已退出酷狗音乐账号");
+        } else if (channel == Models.LoginChannel.KUWO) {
+            client.logoutKuwo();
+            kuwoLoggedIn = false;
+            kuwoNickname = "";
+            tvView.showToast("已退出酷我音乐账号");
         } else {
             client.logoutQq();
             qqLoggedIn = false;
@@ -1052,15 +1080,62 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
 
     @Override
     public void onRequestCustomSourceInput() {
+        tvView.openApiManagerModal();
+    }
+
+    @Override
+    public void onSelectCustomSourceSlot(int slotIdx) {
+        client.setActiveCustomSourceSlot(slotIdx);
+        String cur = client.getCustomSourceSlots()[Math.max(0, Math.min(3, slotIdx))];
+        tvView.showToast(cur.isEmpty() ? ("已切换到播放源槽位 " + (slotIdx + 1) + "（未配置）") : ("已启用播放源槽位 " + (slotIdx + 1)));
+        tvView.invalidate();
+    }
+
+    @Override
+    public void onEditCustomSourceSlot(int slotIdx) {
+        int safe = Math.max(0, Math.min(3, slotIdx));
+        String existing = client.getCustomSourceSlots()[safe];
         showTextInputDialog(
-            "配置自定义音源 API 地址",
-            "例如 https://api.example.com/song?name={name}&artist={artist}",
-            client.getCustomSourceUrl(),
+            "配置播放源 API 槽位 " + (safe + 1),
+            "例如 https://your-api.example/song?name={name}&artist={artist}",
+            existing,
             url -> {
-                client.setCustomSourceUrl(url);
-                tvView.showToast(url.isEmpty() ? "已清空自定义音源" : "已保存自定义音源地址");
+                client.setCustomSourceSlotUrl(safe, url);
+                tvView.showToast(url.isEmpty() ? ("已清空槽位 " + (safe + 1)) : ("已保存并启用槽位 " + (safe + 1)));
                 tvView.invalidate();
             }
+        );
+    }
+
+    @Override
+    public void onTestCustomSourceSlot(int slotIdx) {
+        int safe = Math.max(0, Math.min(3, slotIdx));
+        String url = client.getCustomSourceSlots()[safe];
+        if (url.isEmpty()) {
+            tvView.setApiTestStatus("槽位 " + (safe + 1) + " 尚未配置 API 地址");
+            return;
+        }
+        tvView.setApiTestStatus("正在测试槽位 " + (safe + 1) + " 连通性...");
+        client.testCustomSourceUrl(url, new MultiPlatformClient.Callback<String>() {
+            @Override
+            public void onSuccess(String value) {
+                if (!destroyed) tvView.setApiTestStatus("槽位 " + (safe + 1) + "：" + value);
+            }
+
+            @Override
+            public void onError(String message) {
+                if (!destroyed) tvView.setApiTestStatus("槽位 " + (safe + 1) + " 测试失败：" + message);
+            }
+        });
+    }
+
+    @Override
+    public void onRequestKuwoCookieInput() {
+        showTextInputDialog(
+            "导入酷我音乐账号 Cookie",
+            "粘贴酷我网页端 Cookie（含 userid=...; websid=...）",
+            client.getKuwoCookie(),
+            ck -> onRemoteKuwoCookie(ck)
         );
     }
 
@@ -1195,6 +1270,51 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
                 if (!destroyed) tvView.showToast("汽水验证失败：" + message);
             }
         });
+    }
+
+    @Override
+    public void onRemoteKuwoCookie(String rawCookie) {
+        if (destroyed) return;
+        String clean = rawCookie == null ? "" : rawCookie.trim();
+        if (clean.isEmpty()) {
+            client.logoutKuwo();
+            kuwoLoggedIn = false;
+            kuwoNickname = "";
+            syncAccountStatesToView();
+            tvView.showToast("已清空酷我音乐登录凭证");
+            return;
+        }
+        client.setKuwoCookieManual(clean, "酷我音乐用户");
+        kuwoLoggedIn = true;
+        kuwoNickname = client.getKuwoNickname();
+        syncAccountStatesToView();
+        tvView.onLoginSuccessAndCloseModal(Models.LoginChannel.KUWO, kuwoNickname);
+    }
+
+    @Override
+    public void onRemoteKugouToken(String rawToken) {
+        if (destroyed) return;
+        String clean = rawToken == null ? "" : rawToken.trim();
+        if (clean.isEmpty()) {
+            client.logoutKugou();
+            kugouLoggedIn = false;
+            kugouNickname = "";
+            syncAccountStatesToView();
+            tvView.showToast("已清空酷狗音乐登录凭证");
+            return;
+        }
+        String uid = "";
+        String token = clean;
+        if (clean.contains(":")) {
+            int idx = clean.indexOf(':');
+            uid = clean.substring(0, idx).trim();
+            token = clean.substring(idx + 1).trim();
+        }
+        client.saveKugouSession(uid, token, uid.isEmpty() ? "酷狗音乐用户" : ("酷狗 " + uid));
+        kugouLoggedIn = true;
+        kugouNickname = client.getKugouNickname();
+        syncAccountStatesToView();
+        tvView.onLoginSuccessAndCloseModal(Models.LoginChannel.KUGOU, kugouNickname);
     }
 
     @Override

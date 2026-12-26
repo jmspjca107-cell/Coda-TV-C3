@@ -62,6 +62,10 @@ final class CodaTvView extends View {
         void onCycleQuality();
         void onToggleAmll();
         void onRequestCustomSourceInput();
+        void onSelectCustomSourceSlot(int slotIdx);
+        void onEditCustomSourceSlot(int slotIdx);
+        void onTestCustomSourceSlot(int slotIdx);
+        void onRequestKuwoCookieInput();
         void onCheckForUpdates(boolean userInitiated);
         void onStartUpdateDownload();
         void onCancelUpdateDownload();
@@ -131,7 +135,8 @@ final class CodaTvView extends View {
         LOGIN_QR,
         SOURCE_PICKER,
         QUEUE_DRAWER,
-        UPDATE_DIALOG
+        UPDATE_DIALOG,
+        API_MANAGER
     }
 
     private final Host host;
@@ -350,6 +355,12 @@ final class CodaTvView extends View {
     private String qqNickname = "";
     private boolean qishuiLoggedIn = false;
     private String qishuiNickname = "";
+    private boolean kugouLoggedIn = false;
+    private String kugouNickname = "";
+    private boolean kuwoLoggedIn = false;
+    private String kuwoNickname = "";
+    private int apiManagerIdx = 0;
+    private String apiTestStatus = "";
     private String statusBanner = "欢迎使用 听屿 lsleon";
     private String toastText = "";
     private long toastUntilMs = 0;
@@ -615,7 +626,9 @@ final class CodaTvView extends View {
     void setAccountStates(
         boolean ncmLogged, String ncmNick,
         boolean qqLogged, String qqNick,
-        boolean qsLogged, String qsNick
+        boolean qsLogged, String qsNick,
+        boolean kgLogged, String kgNick,
+        boolean kwLogged, String kwNick
     ) {
         this.neteaseLoggedIn = ncmLogged;
         this.neteaseNickname = ncmNick == null ? "" : ncmNick;
@@ -623,6 +636,27 @@ final class CodaTvView extends View {
         this.qqNickname = qqNick == null ? "" : qqNick;
         this.qishuiLoggedIn = qsLogged;
         this.qishuiNickname = qsNick == null ? "" : qsNick;
+        this.kugouLoggedIn = kgLogged;
+        this.kugouNickname = kgNick == null ? "" : kgNick;
+        this.kuwoLoggedIn = kwLogged;
+        this.kuwoNickname = kwNick == null ? "" : kwNick;
+        invalidate();
+    }
+
+    void openApiManagerModal() {
+        long now = SystemClock.uptimeMillis();
+        modal = ModalType.API_MANAGER;
+        renderedModal = ModalType.API_MANAGER;
+        modalEnterMs = now;
+        modalOpenSpring.snap(0f);
+        modalOpenSpring.setTarget(1f);
+        apiManagerIdx = client.getActiveCustomSourceSlot();
+        apiTestStatus = "";
+        invalidate();
+    }
+
+    void setApiTestStatus(String status) {
+        this.apiTestStatus = status == null ? "" : status;
         invalidate();
     }
 
@@ -636,6 +670,14 @@ final class CodaTvView extends View {
             qishuiLoggedIn = true;
             qishuiNickname = nick == null || nick.isEmpty() ? "汽水音乐用户" : nick;
             displayNick = qishuiNickname;
+        } else if (channel == Models.LoginChannel.KUGOU) {
+            kugouLoggedIn = true;
+            kugouNickname = nick == null || nick.isEmpty() ? "酷狗用户" : nick;
+            displayNick = kugouNickname;
+        } else if (channel == Models.LoginChannel.KUWO) {
+            kuwoLoggedIn = true;
+            kuwoNickname = nick == null || nick.isEmpty() ? "酷我用户" : nick;
+            displayNick = kuwoNickname;
         } else {
             qqLoggedIn = true;
             qqNickname = nick == null || nick.isEmpty() ? "QQ音乐用户" : nick;
@@ -657,13 +699,15 @@ final class CodaTvView extends View {
             modalOpenSpring.snap(0f);
             modalOpenSpring.setTarget(1f);
         }
-        loginQrBitmap = null;
+        loginQrBitmap = (activeLoginChannel == Models.LoginChannel.KUWO) ? lanQrBitmap : null;
         loginPollCount = 0;
         loginScannedWaitingConfirm = false;
         if (isCurrentChannelLoggedIn()) {
             loginQrStatus = "当前已登录：" + currentChannelNickname() + "（按确认键退出该平台账号）";
         } else if (activeLoginChannel == Models.LoginChannel.QISHUI) {
             loginQrStatus = "正在初始化汽水安全签名 (bdms) 并生成二维码...";
+        } else if (activeLoginChannel == Models.LoginChannel.KUWO) {
+            loginQrStatus = "手机微信/浏览器扫码打开伴侣页粘贴酷我 Cookie，或按确认键直接输入";
         } else {
             loginQrStatus = "正在生成 " + activeLoginChannel.label + " 二维码...";
         }
@@ -689,12 +733,16 @@ final class CodaTvView extends View {
     private boolean isCurrentChannelLoggedIn() {
         if (activeLoginChannel == Models.LoginChannel.NETEASE) return neteaseLoggedIn;
         if (activeLoginChannel == Models.LoginChannel.QISHUI) return qishuiLoggedIn;
+        if (activeLoginChannel == Models.LoginChannel.KUGOU) return kugouLoggedIn;
+        if (activeLoginChannel == Models.LoginChannel.KUWO) return kuwoLoggedIn;
         return qqLoggedIn;
     }
 
     private String currentChannelNickname() {
         if (activeLoginChannel == Models.LoginChannel.NETEASE) return neteaseNickname;
         if (activeLoginChannel == Models.LoginChannel.QISHUI) return qishuiNickname;
+        if (activeLoginChannel == Models.LoginChannel.KUGOU) return kugouNickname;
+        if (activeLoginChannel == Models.LoginChannel.KUWO) return kuwoNickname;
         return qqNickname;
     }
 
@@ -962,6 +1010,8 @@ final class CodaTvView extends View {
                 drawQueueDrawerModal(canvas, mT);
             } else if (activeModal == ModalType.UPDATE_DIALOG) {
                 drawUpdateModal(canvas, mT);
+            } else if (activeModal == ModalType.API_MANAGER) {
+                drawApiManagerModal(canvas, mT);
             }
         }
 
@@ -1507,7 +1557,7 @@ final class CodaTvView extends View {
         }
 
         // Multi-Platform Account Card Content (NAV_ACCOUNT = 0)
-        boolean anyLogged = neteaseLoggedIn || qqLoggedIn || qishuiLoggedIn;
+        boolean anyLogged = neteaseLoggedIn || qqLoggedIn || qishuiLoggedIn || kugouLoggedIn || kuwoLoggedIn;
         boolean accFocused = focusZone == FocusZone.SIDEBAR && sidebarFocus == NAV_ACCOUNT;
         float accFt = focusTracker.get("sb:0", accFocused);
         float accNudge = 3.5f * accFt;
@@ -1528,11 +1578,19 @@ final class CodaTvView extends View {
             loggedPlatforms.add("汽水");
             loggedNicks.add(qishuiNickname);
         }
+        if (kugouLoggedIn) {
+            loggedPlatforms.add("酷狗");
+            loggedNicks.add(kugouNickname);
+        }
+        if (kuwoLoggedIn) {
+            loggedPlatforms.add("酷我");
+            loggedNicks.add(kuwoNickname);
+        }
         String accLine1;
         String accLine2;
         if (loggedPlatforms.isEmpty()) {
             accLine1 = "多平台扫码登录";
-            accLine2 = "网易云 / QQ / 汽水音乐";
+            accLine2 = "网易/QQ/汽水/酷狗/酷我";
         } else if (loggedPlatforms.size() == 1) {
             accLine1 = ellipsize(loggedPlatforms.get(0) + "：" + loggedNicks.get(0), 188);
             accLine2 = "按确认可再登其他平台";
@@ -2931,10 +2989,14 @@ final class CodaTvView extends View {
         setText(16, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(165, 196, 212, 238), hdrT), Paint.Align.LEFT);
         canvas.drawText("听屿 lsleon v" + appVersionText + " · 大眼橙 C3 专属原生音乐客户端（支持应用内一键在线更新）", 344, 108 + 12f * (1f - hdrT), tp);
 
-        String customDisplay = client.getCustomSourceUrl().isEmpty() ? "未配置（点击输入或手机扫码配置）" : ellipsize(client.getCustomSourceUrl(), 440);
-        String accSummary = "网易云:" + (neteaseLoggedIn ? "✓" : "未登")
-            + " · QQ:" + (qqLoggedIn ? "✓" : "未登")
-            + " · 汽水:" + (qishuiLoggedIn ? "✓" : "未登");
+        String customDisplay = client.getCustomSourceUrl().isEmpty()
+            ? "点击进入 4 槽位播放源 API 管理"
+            : ("槽位 " + (client.getActiveCustomSourceSlot() + 1) + " · " + ellipsize(client.getCustomSourceUrl(), 360));
+        String accSummary = "网易:" + (neteaseLoggedIn ? "✓" : "-")
+            + " · QQ:" + (qqLoggedIn ? "✓" : "-")
+            + " · 汽水:" + (qishuiLoggedIn ? "✓" : "-")
+            + " · 酷狗:" + (kugouLoggedIn ? "✓" : "-")
+            + " · 酷我:" + (kuwoLoggedIn ? "✓" : "-");
         String updateVal;
         if (updateChecking) {
             updateVal = "正在检查新版本...";
@@ -2952,9 +3014,9 @@ final class CodaTvView extends View {
             {"音源优选模式", client.getSourceMode().label, "遇到 VIP/灰歌时严格按原唱匹配 B站高音质 / 酷我全曲"},
             {"期望播放音质", client.getPreferredQuality().label, "支持标准 128K / 320K / 无损 FLAC / Hi-Res"},
             {"AMLL 逐字歌词优选", client.isAmllEnabled() ? "已开启" : "已关闭", "自动优选 AMLL TTML / 网易云 YRC / QQ 同步歌词"},
-            {"自定义音源 API", customDisplay, "支持 {name} {artist} {id} {source} 模板接口"},
+            {"播放源 API 管理", customDisplay, "支持 4 组自定义播放源 API 一键切换与连通测速（{name} {artist} {id} {source}）"},
             {"导入本地 / U 盘音乐", "点击选择文件", "支持直接播放 FLAC / MP3 / M4A / WAV 无损音频"},
-            {"多平台账号登录", accSummary, "点击打开网易云 / QQ音乐（QQ & 微信） / 汽水音乐登录中心"}
+            {"多平台账号登录", accSummary, "点击打开网易云 / QQ / 汽水 / 酷狗 / 酷我 五平台登录中心"}
         };
 
         int focRow = -1;
@@ -4186,10 +4248,10 @@ final class CodaTvView extends View {
         setText(30, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
         canvas.drawText("多平台音乐账号扫码登录", 960, 178, tp);
 
-        // 4 Elastic Switchable Platform Tabs (← / →)
+        // 6 Elastic Switchable Platform Tabs (← / →)
         Models.LoginChannel[] channels = Models.LoginChannel.values();
-        float tabW = 250f;
-        float tabGap = 14f;
+        float tabW = 172f;
+        float tabGap = 10f;
         float startX = 960f - (channels.length * tabW + (channels.length - 1) * tabGap) / 2f;
         int activeOrd = activeLoginChannel.ordinal();
         loginTabPill.setTarget(startX + activeOrd * (tabW + tabGap), tabW, 1f);
@@ -4199,15 +4261,24 @@ final class CodaTvView extends View {
             pFill.setColor(Color.argb(46, 255, 255, 255));
             canvas.drawRoundRect(tmpRect, 26, 26, pFill);
         }
-        int selColor = (activeLoginChannel == Models.LoginChannel.QISHUI) ? Color.rgb(0, 178, 134) : Color.rgb(38, 122, 255);
+        int selColor;
+        if (activeLoginChannel == Models.LoginChannel.NETEASE) selColor = Color.rgb(220, 62, 62);
+        else if (activeLoginChannel == Models.LoginChannel.QISHUI) selColor = Color.rgb(0, 178, 134);
+        else if (activeLoginChannel == Models.LoginChannel.KUGOU) selColor = Color.rgb(34, 126, 252);
+        else if (activeLoginChannel == Models.LoginChannel.KUWO) selColor = Color.rgb(218, 154, 16);
+        else selColor = Color.rgb(36, 178, 112);
         drawElasticHorizontalPill(canvas, loginTabPill, 206, 258, 26, selColor, true, "lg_tab:" + activeOrd);
         for (int i = 0; i < channels.length; i++) {
             Models.LoginChannel ch = channels[i];
             float tx = startX + i * (tabW + tabGap);
-            boolean isChLogged = (ch == Models.LoginChannel.NETEASE) ? neteaseLoggedIn
-                : (ch == Models.LoginChannel.QISHUI ? qishuiLoggedIn : qqLoggedIn);
+            boolean isChLogged;
+            if (ch == Models.LoginChannel.NETEASE) isChLogged = neteaseLoggedIn;
+            else if (ch == Models.LoginChannel.QISHUI) isChLogged = qishuiLoggedIn;
+            else if (ch == Models.LoginChannel.KUGOU) isChLogged = kugouLoggedIn;
+            else if (ch == Models.LoginChannel.KUWO) isChLogged = kuwoLoggedIn;
+            else isChLogged = qqLoggedIn;
             String label = ch.label + (isChLogged ? " ✓" : "");
-            setText(18, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
+            setText(16, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
             canvas.drawText(label, tx + tabW * 0.5f, 238f, tp);
         }
 
@@ -4253,6 +4324,12 @@ final class CodaTvView extends View {
         if (!loggedThis && activeLoginChannel == Models.LoginChannel.QISHUI) {
             setText(15, Typeface.NORMAL, Color.argb(175, 132, 228, 198), Paint.Align.CENTER);
             canvas.drawText("提示：请使用汽水音乐 App 扫一扫；如触发官方二次验证将自动弹出验证窗口，遥控器可直接操作", 960, 846, tp);
+        } else if (!loggedThis && activeLoginChannel == Models.LoginChannel.KUGOU) {
+            setText(15, Typeface.NORMAL, Color.argb(185, 146, 204, 255), Paint.Align.CENTER);
+            canvas.drawText("提示：请打开手机「酷狗音乐」App → 扫一扫上方二维码，确认后投影仪自动同步账号", 960, 846, tp);
+        } else if (!loggedThis && activeLoginChannel == Models.LoginChannel.KUWO) {
+            setText(15, Typeface.NORMAL, Color.argb(200, 250, 214, 120), Paint.Align.CENTER);
+            canvas.drawText("提示：微信或手机浏览器扫上方伴侣码粘贴酷我 Cookie（或按确认键用遥控器直接输入）", 960, 846, tp);
         }
 
         setText(17, Typeface.NORMAL, Color.argb(165, 182, 200, 228), Paint.Align.CENTER);
@@ -4490,6 +4567,76 @@ final class CodaTvView extends View {
         canvas.restoreToCount(layer);
     }
 
+    private void drawApiManagerModal(Canvas canvas, float mT) {
+        float eased = MotionKit.easeOutCubic(mT);
+        pFill.setShader(null);
+        pFill.setColor(MotionKit.scaleAlpha(Color.argb(185, 4, 6, 12), eased));
+        canvas.drawRect(0, 0, W, H, pFill);
+
+        int layer = mT < 0.99f ? canvas.saveLayerAlpha(460, 140, 1460, 940, Math.round(255f * eased)) : canvas.save();
+        float sc = 0.93f + 0.07f * eased;
+        float dy = 24f * (1f - eased);
+        canvas.translate(960f, 540f + dy);
+        canvas.scale(sc, sc);
+        canvas.translate(-960f, -540f);
+
+        tmpRect.set(480, 160, 1440, 920);
+        pFill.setColor(Color.rgb(18, 24, 38));
+        canvas.drawRoundRect(tmpRect, 30, 30, pFill);
+        pStroke.setColor(Color.argb(92, 92, 186, 255));
+        pStroke.setStrokeWidth(2.2f);
+        canvas.drawRoundRect(tmpRect, 30, 30, pStroke);
+
+        setText(30, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+        canvas.drawText("播放源 API 管理（4 槽位自由切换）", 528, 224, tp);
+        setText(15, Typeface.NORMAL, Color.argb(185, 188, 208, 236), Paint.Align.LEFT);
+        canvas.drawText("支持自建播放源模板：{name} {artist} {id} {source} · 也可通过手机伴侣网页扫码粘贴", 528, 258, tp);
+
+        String[] slots = client.getCustomSourceSlots();
+        int activeSlot = client.getActiveCustomSourceSlot();
+        for (int i = 0; i < 4; i++) {
+            float ry = 290f + i * 116f;
+            boolean focused = (apiManagerIdx == i);
+            boolean isActive = (activeSlot == i);
+            String k = "api_s:" + i;
+            float ft = focusTracker.get(k, focused);
+            float ps = itemPressScale(k, frameNowMs);
+
+            canvas.save();
+            canvas.translate(960f, ry + 48f - 2.5f * ft);
+            float rsc = (1f + 0.014f * ft) * ps;
+            canvas.scale(rsc, rsc);
+            canvas.translate(-960f, -(ry + 48f));
+
+            tmpRect2.set(528, ry, 1392, ry + 98);
+            int idleBg = isActive ? Color.argb(150, 22, 48, 72) : Color.argb(128, 26, 33, 50);
+            pFill.setColor(MotionKit.lerpColor(idleBg, Color.rgb(36, 118, 248), ft));
+            canvas.drawRoundRect(tmpRect2, 18, 18, pFill);
+            if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect2, 18, ft);
+
+            String title = "播放源槽位 " + (i + 1) + (isActive ? "   [当前启用]" : "");
+            setText(20, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+            canvas.drawText(title, 558, ry + 40, tp);
+
+            String urlPreview = slots[i].isEmpty() ? "未配置（按 OK 输入自定义播放源 API 地址）" : ellipsize(slots[i], 680f);
+            setText(15, Typeface.NORMAL, MotionKit.lerpColor(Color.argb(175, 192, 210, 236), Color.argb(240, 240, 248, 255), ft), Paint.Align.LEFT);
+            canvas.drawText(urlPreview, 558, ry + 72, tp);
+
+            setText(14, Typeface.BOLD, MotionKit.lerpColor(Color.rgb(118, 198, 255), Color.WHITE, ft), Paint.Align.RIGHT);
+            canvas.drawText(slots[i].isEmpty() ? "OK 配置" : "OK 编辑 · → 测速", 1364, ry + 54, tp);
+            canvas.restore();
+        }
+
+        if (!apiTestStatus.isEmpty()) {
+            setText(17, Typeface.BOLD, Color.rgb(98, 232, 156), Paint.Align.CENTER);
+            canvas.drawText(ellipsize(apiTestStatus, 840f), 960, 816, tp);
+        }
+
+        setText(16, Typeface.NORMAL, Color.argb(170, 184, 202, 230), Paint.Align.CENTER);
+        canvas.drawText("↑ ↓ 选槽位  ·  ← 切换启用  ·  OK 编辑地址  ·  → 连通测速  ·  返回键关闭", 960, 876, tp);
+        canvas.restoreToCount(layer);
+    }
+
     private void drawToast(Canvas canvas, long now) {
         // Nimble toast ("提示轻快"): 220ms back-pop in, 260ms soft fade out
         float inT = MotionKit.clamp01((now - toastStartMs) / 220f);
@@ -4616,6 +4763,8 @@ final class CodaTvView extends View {
                 if (isCurrentChannelLoggedIn()) {
                     host.onLogoutChannel(activeLoginChannel);
                     host.onRequestLoginChannel(activeLoginChannel);
+                } else if (activeLoginChannel == Models.LoginChannel.KUWO) {
+                    host.onRequestKuwoCookieInput();
                 } else {
                     host.onRequestLoginChannel(activeLoginChannel);
                 }
@@ -4655,6 +4804,29 @@ final class CodaTvView extends View {
                 int idx = clampInt(queueDrawerIdx, 0, currentQueue.size() - 1);
                 closeModalSmooth();
                 host.onPlayTrack(currentQueue, idx);
+                return true;
+            }
+            return true;
+        }
+        if (modal == ModalType.API_MANAGER) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && apiManagerIdx > 0) {
+                apiManagerIdx--;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && apiManagerIdx < 3) {
+                apiManagerIdx++;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                host.onSelectCustomSourceSlot(apiManagerIdx);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                host.onTestCustomSourceSlot(apiManagerIdx);
+                return true;
+            }
+            if (isConfirm(keyCode)) {
+                host.onEditCustomSourceSlot(apiManagerIdx);
                 return true;
             }
             return true;
@@ -5647,8 +5819,8 @@ final class CodaTvView extends View {
         if (modal == ModalType.LOGIN_QR) {
             if (ly >= 198 && ly <= 268) {
                 Models.LoginChannel[] all = Models.LoginChannel.values();
-                float tabW = 250f;
-                float tabGap = 14f;
+                float tabW = 172f;
+                float tabGap = 10f;
                 float startX = 960f - (all.length * tabW + (all.length - 1) * tabGap) / 2f;
                 int idx = (int) ((lx - startX) / (tabW + tabGap));
                 if (lx >= startX && idx >= 0 && idx < all.length) {
@@ -5657,6 +5829,17 @@ final class CodaTvView extends View {
             } else {
                 host.onCancelLoginPolling();
                 closeModalSmooth();
+            }
+            invalidate();
+            return true;
+        }
+        if (modal == ModalType.API_MANAGER) {
+            if (lx < 480 || lx > 1440 || ly < 160 || ly > 920) {
+                closeModalSmooth();
+            } else if (ly >= 290 && ly <= 754) {
+                int slot = clampInt((int) ((ly - 290f) / 116f), 0, 3);
+                apiManagerIdx = slot;
+                host.onEditCustomSourceSlot(slot);
             }
             invalidate();
             return true;

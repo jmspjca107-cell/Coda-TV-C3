@@ -500,10 +500,12 @@ final class Models {
     }
 
     enum LoginChannel {
-        NETEASE("netease", "网易云音乐", "请使用手机网易云音乐 App 扫码"),
-        QQ_MUSIC_QQ("qq_qq", "QQ 音乐 (QQ)", "请使用手机 QQ 扫码登录 QQ 音乐"),
-        QQ_MUSIC_WX("qq_wx", "QQ 音乐 (微信)", "请使用微信扫码登录 QQ 音乐"),
-        QISHUI("qishui", "汽水音乐", "请使用手机汽水音乐 App 扫码登录");
+        NETEASE("netease", "网易云", "请使用手机网易云音乐 App 扫码"),
+        QQ_MUSIC_QQ("qq_qq", "QQ 音乐", "请使用手机 QQ 扫码登录 QQ 音乐"),
+        QQ_MUSIC_WX("qq_wx", "QQ(微信)", "请使用微信扫码登录 QQ 音乐"),
+        QISHUI("qishui", "汽水音乐", "请使用手机汽水音乐 App 扫码登录"),
+        KUGOU("kugou", "酷狗音乐", "请使用手机酷狗音乐 App 扫码登录"),
+        KUWO("kuwo", "酷我音乐", "手机扫码打开伴侣页，一键导入酷我账号 Cookie 登录");
 
         final String id;
         final String label;

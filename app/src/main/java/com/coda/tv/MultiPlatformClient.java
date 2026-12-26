@@ -76,6 +76,14 @@ final class MultiPlatformClient {
     private static final String KEY_QISHUI_DID = "qishui_did";
     private static final String KEY_QISHUI_IID = "qishui_iid";
     private static final String KEY_QISHUI_PORTRAIT = "qishui_portrait";
+    private static final String KEY_KUGOU_TOKEN = "kugou_token";
+    private static final String KEY_KUGOU_UID = "kugou_uid";
+    private static final String KEY_KUGOU_NICK = "kugou_nick";
+    private static final String KEY_KUWO_COOKIE = "kuwo_cookie";
+    private static final String KEY_KUWO_NICK = "kuwo_nick";
+    private static final String KEY_CUSTOM_API_SLOTS = "custom_api_slots_v1";
+    private static final String KEY_CUSTOM_API_ACTIVE = "custom_api_active_slot";
+    private static final String KUGOU_WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
     private static final String KEY_SOURCE_MODE = "source_mode";
     private static final String KEY_STARTUP_PAGE = "startup_page";
     private static final String KEY_QUALITY = "quality_tier";
@@ -283,11 +291,144 @@ final class MultiPlatformClient {
     }
 
     String getCustomSourceUrl() {
+        int active = getActiveCustomSourceSlot();
+        String[] slots = getCustomSourceSlots();
+        if (active >= 0 && active < slots.length && !slots[active].isEmpty()) {
+            return slots[active];
+        }
         return prefs.getString(KEY_CUSTOM_SOURCE_URL, "").trim();
     }
 
     void setCustomSourceUrl(String url) {
-        prefs.edit().putString(KEY_CUSTOM_SOURCE_URL, url == null ? "" : url.trim()).apply();
+        int active = getActiveCustomSourceSlot();
+        setCustomSourceSlotUrl(active, url);
+    }
+
+    int getActiveCustomSourceSlot() {
+        int idx = prefs.getInt(KEY_CUSTOM_API_ACTIVE, 0);
+        return Math.max(0, Math.min(3, idx));
+    }
+
+    void setActiveCustomSourceSlot(int idx) {
+        int safe = Math.max(0, Math.min(3, idx));
+        String[] slots = getCustomSourceSlots();
+        prefs.edit()
+            .putInt(KEY_CUSTOM_API_ACTIVE, safe)
+            .putString(KEY_CUSTOM_SOURCE_URL, slots[safe])
+            .apply();
+    }
+
+    String[] getCustomSourceSlots() {
+        String[] out = new String[]{"", "", "", ""};
+        String raw = prefs.getString(KEY_CUSTOM_API_SLOTS, "");
+        if (raw != null && raw.startsWith("[")) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < Math.min(4, arr.length()); i++) {
+                    out[i] = arr.optString(i, "").trim();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        String legacy = prefs.getString(KEY_CUSTOM_SOURCE_URL, "").trim();
+        if (out[0].isEmpty() && !legacy.isEmpty()) {
+            out[0] = legacy;
+        }
+        return out;
+    }
+
+    void setCustomSourceSlotUrl(int idx, String url) {
+        int safe = Math.max(0, Math.min(3, idx));
+        String clean = url == null ? "" : url.trim();
+        String[] slots = getCustomSourceSlots();
+        slots[safe] = clean;
+        JSONArray arr = new JSONArray();
+        for (String s : slots) arr.put(s);
+        prefs.edit()
+            .putString(KEY_CUSTOM_API_SLOTS, arr.toString())
+            .putInt(KEY_CUSTOM_API_ACTIVE, safe)
+            .putString(KEY_CUSTOM_SOURCE_URL, clean)
+            .apply();
+    }
+
+    void testCustomSourceUrl(String templateUrl, Callback<String> cb) {
+        run(cb, () -> {
+            String tpl = templateUrl == null ? "" : templateUrl.trim();
+            if (tpl.isEmpty()) throw new IOException("当前槽位未配置 API 地址");
+            String url = tpl
+                .replace("{name}", URLEncoder.encode("晴天", "UTF-8"))
+                .replace("{artist}", URLEncoder.encode("周杰伦", "UTF-8"))
+                .replace("{id}", "186016")
+                .replace("{source}", "netease");
+            long t0 = System.currentTimeMillis();
+            String body = getText(url, null).trim();
+            long ms = Math.max(1L, System.currentTimeMillis() - t0);
+            String resolved = "";
+            if (body.startsWith("http://") || body.startsWith("https://")) {
+                resolved = body;
+            } else if (body.startsWith("{")) {
+                JSONObject json = new JSONObject(body);
+                resolved = optCleanString(json, "url");
+                if (resolved.isEmpty() && json.optJSONObject("data") != null) {
+                    resolved = optCleanString(json.optJSONObject("data"), "url");
+                }
+            }
+            if (resolved.startsWith("http")) {
+                return "连通成功 (" + ms + "ms) · 已返回有效音频链接";
+            }
+            return "接口已响应 (" + ms + "ms)，但未解析到 http 音频链接";
+        });
+    }
+
+    // ---- KuGou & KuWo Account Storage ----
+
+    boolean isKugouLoggedIn() {
+        return !prefs.getString(KEY_KUGOU_TOKEN, "").trim().isEmpty();
+    }
+
+    String getKugouNickname() {
+        String n = prefs.getString(KEY_KUGOU_NICK, "").trim();
+        return n.isEmpty() ? (isKugouLoggedIn() ? "酷狗用户" : "") : n;
+    }
+
+    void saveKugouSession(String uid, String token, String nickname) {
+        prefs.edit()
+            .putString(KEY_KUGOU_UID, uid == null ? "" : uid.trim())
+            .putString(KEY_KUGOU_TOKEN, token == null ? "" : token.trim())
+            .putString(KEY_KUGOU_NICK, nickname == null || nickname.trim().isEmpty() ? "酷狗用户" : nickname.trim())
+            .commit();
+    }
+
+    void logoutKugou() {
+        prefs.edit().remove(KEY_KUGOU_UID).remove(KEY_KUGOU_TOKEN).remove(KEY_KUGOU_NICK).commit();
+    }
+
+    boolean isKuwoLoggedIn() {
+        return !prefs.getString(KEY_KUWO_COOKIE, "").trim().isEmpty();
+    }
+
+    String getKuwoCookie() {
+        return prefs.getString(KEY_KUWO_COOKIE, "").trim();
+    }
+
+    String getKuwoNickname() {
+        String n = prefs.getString(KEY_KUWO_NICK, "").trim();
+        return n.isEmpty() ? (isKuwoLoggedIn() ? "酷我用户" : "") : n;
+    }
+
+    void setKuwoCookieManual(String rawCookie, String nickname) {
+        if (rawCookie == null || rawCookie.trim().isEmpty()) {
+            logoutKuwo();
+            return;
+        }
+        prefs.edit()
+            .putString(KEY_KUWO_COOKIE, rawCookie.trim())
+            .putString(KEY_KUWO_NICK, nickname == null || nickname.trim().isEmpty() ? "酷我用户" : nickname.trim())
+            .commit();
+    }
+
+    void logoutKuwo() {
+        prefs.edit().remove(KEY_KUWO_COOKIE).remove(KEY_KUWO_NICK).commit();
     }
 
     boolean isQqLoggedIn() {
@@ -2381,6 +2522,9 @@ final class MultiPlatformClient {
 
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Referer", "https://www.kuwo.cn/");
+            if (isKuwoLoggedIn()) {
+                headers.put("Cookie", getKuwoCookie());
+            }
             return new Models.ResolvedStream(
                 url, Models.Platform.KUWO, "酷我", "MP3 全曲", isFallback, false, headers
             );
@@ -2877,6 +3021,8 @@ final class MultiPlatformClient {
             createQqQr(cb);
         } else if (channel == Models.LoginChannel.QQ_MUSIC_WX) {
             createWechatQqQr(cb);
+        } else if (channel == Models.LoginChannel.KUGOU) {
+            createKugouQr(cb);
         } else {
             createNeteaseQr(cb);
         }
@@ -2891,9 +3037,111 @@ final class MultiPlatformClient {
             checkQqQr(qr, cb);
         } else if (qr.channel == Models.LoginChannel.QQ_MUSIC_WX) {
             checkWechatQqQr(qr, cb);
+        } else if (qr.channel == Models.LoginChannel.KUGOU) {
+            checkKugouQr(qr, cb);
         } else {
             checkNeteaseQr(qr.key, cb);
         }
+    }
+
+    // 4) KuGou Official QR Login (login-user.kugou.com/v2/qrcode + MD5 signature)
+    private static String signKugouParams(java.util.TreeMap<String, String> sorted) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append(KUGOU_WEB_SALT);
+        for (Map.Entry<String, String> e : sorted.entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        sb.append(KUGOU_WEB_SALT);
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+        byte[] digest = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
+        StringBuilder hex = new StringBuilder(digest.length * 2);
+        for (byte b : digest) {
+            hex.append(Character.forDigit((b >> 4) & 0xF, 16));
+            hex.append(Character.forDigit(b & 0xF, 16));
+        }
+        return hex.toString();
+    }
+
+    private static String buildKugouSignedUrl(String baseUrl, java.util.TreeMap<String, String> sorted) throws Exception {
+        String sig = signKugouParams(sorted);
+        StringBuilder qs = new StringBuilder(baseUrl).append('?');
+        for (Map.Entry<String, String> e : sorted.entrySet()) {
+            qs.append(e.getKey()).append('=').append(URLEncoder.encode(e.getValue(), "UTF-8")).append('&');
+        }
+        qs.append("signature=").append(sig);
+        return qs.toString();
+    }
+
+    private void createKugouQr(Callback<Models.QrLogin> cb) {
+        run(cb, () -> {
+            java.util.TreeMap<String, String> params = new java.util.TreeMap<>();
+            params.put("appid", "1014");
+            params.put("clienttime", String.valueOf(System.currentTimeMillis()));
+            params.put("clientver", "20000");
+            params.put("dfid", "-");
+            params.put("mid", "211008");
+            params.put("plat", "4");
+            params.put("qrcode_txt", "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1014&");
+            params.put("srcappid", "2919");
+            params.put("type", "1");
+            params.put("uuid", "-");
+
+            String url = buildKugouSignedUrl("https://login-user.kugou.com/v2/qrcode", params);
+            JSONObject res = getJson(url, mapOf("User-Agent", QISHUI_PC_UA));
+            JSONObject data = res.optJSONObject("data");
+            String qrKey = data == null ? "" : optCleanString(data, "qrcode");
+            if (qrKey.isEmpty()) {
+                throw new IOException("酷狗二维码申请失败 (code=" + res.optInt("error_code", -1) + ")");
+            }
+            Bitmap bmp = null;
+            String imgData = optCleanString(data, "qrcode_img");
+            if (imgData.contains("base64,")) {
+                try {
+                    String b64 = imgData.substring(imgData.indexOf("base64,") + 7);
+                    byte[] raw = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+                    bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+                } catch (Exception ignored) {
+                }
+            }
+            String scanUrl = "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1014&qrcode=" + qrKey;
+            if (bmp == null) bmp = createQrBitmap(scanUrl, 420);
+            return new Models.QrLogin(Models.LoginChannel.KUGOU, qrKey, scanUrl, "", bmp);
+        });
+    }
+
+    private void checkKugouQr(Models.QrLogin qr, Callback<Models.LoginState> cb) {
+        run(cb, () -> {
+            java.util.TreeMap<String, String> params = new java.util.TreeMap<>();
+            params.put("appid", "1014");
+            params.put("clienttime", String.valueOf(System.currentTimeMillis()));
+            params.put("clientver", "20000");
+            params.put("dfid", "-");
+            params.put("mid", "211008");
+            params.put("plat", "4");
+            params.put("qrcode", qr.key);
+            params.put("srcappid", "2919");
+            params.put("uuid", "-");
+
+            String url = buildKugouSignedUrl("https://login-user.kugou.com/v2/get_userinfo_qrcode", params);
+            JSONObject res = getJson(url, mapOf("User-Agent", QISHUI_PC_UA));
+            JSONObject data = res.optJSONObject("data");
+            int st = data == null ? 0 : data.optInt("status", 0);
+            if (st == 4) {
+                String uid = optCleanString(data, "userid");
+                String token = optCleanString(data, "token");
+                String nick = optCleanString(data, "nickname");
+                if (nick.isEmpty()) nick = "酷狗用户";
+                saveKugouSession(uid, token, nick);
+                return new Models.LoginState(803, true, uid, nick, "", "酷狗音乐登录成功");
+            }
+            if (st == 2) {
+                return new Models.LoginState(802, false, "", "", "", "已扫码，请在手机酷狗 App 点击确认登录");
+            }
+            if (st == 0) {
+                return new Models.LoginState(800, false, "", "", "", "酷狗二维码已过期，按确认键刷新");
+            }
+            return new Models.LoginState(801, false, "", "", "", "等待手机酷狗音乐 App 扫码...");
+        });
     }
 
     // 1) NetEase QR Login (Fixed: noCookie on QR endpoints, clean Set-Cookie parsing, sync commit, guaranteed 803 refresh!)

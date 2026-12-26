@@ -44,6 +44,8 @@ final class LanCompanionServer {
         void onRemoteCustomSource(String url);
         void onRemoteNeteaseCookie(String rawCookie);
         void onRemoteQishuiCookie(String rawCookie);
+        void onRemoteKuwoCookie(String rawCookie);
+        void onRemoteKugouToken(String rawToken);
         void onRemoteUploadedTrack(Models.Track track);
         String getNowPlayingSummary();
         String getCustomSourceUrl();
@@ -184,6 +186,18 @@ final class LanCompanionServer {
                 String ck = json.optString("cookie", "").trim();
                 main.post(() -> listener.onRemoteQishuiCookie(ck));
                 writeResponse(out, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+            } else if ("POST".equalsIgnoreCase(method) && "/api/kuwo-cookie".equals(path)) {
+                String body = new String(readFixed(in, Math.min(contentLength, 16384)), StandardCharsets.UTF_8);
+                JSONObject json = new JSONObject(body);
+                String ck = json.optString("cookie", "").trim();
+                main.post(() -> listener.onRemoteKuwoCookie(ck));
+                writeResponse(out, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+            } else if ("POST".equalsIgnoreCase(method) && "/api/kugou-token".equals(path)) {
+                String body = new String(readFixed(in, Math.min(contentLength, 8192)), StandardCharsets.UTF_8);
+                JSONObject json = new JSONObject(body);
+                String tk = json.optString("token", "").trim();
+                main.post(() -> listener.onRemoteKugouToken(tk));
+                writeResponse(out, 200, "application/json; charset=utf-8", "{\"ok\":true}");
             } else if ("POST".equalsIgnoreCase(method) && "/api/upload".equals(path)) {
                 if (contentLength <= 0 || contentLength > 80 * 1024 * 1024) {
                     writeResponse(out, 400, "application/json; charset=utf-8", "{\"error\":\"invalid file size\"}");
@@ -279,7 +293,13 @@ final class LanCompanionServer {
             + "<div class='card'><b>汽水音乐 Cookie / sessionid 快速登录</b><div class='sub'>若汽水扫码触发 2046 验证，可粘贴汽水网页端 Cookie 或 sessionid_ss 一键同步</div>"
             + "<input id='qsck' type='text' placeholder='粘贴汽水 Cookie 或 sessionid_ss=...'>"
             + "<button onclick='saveQishuiCookie()'>发送到投影仪登录汽水音乐</button></div>"
-            + "<div class='card'><b>自定义音源 API 地址</b><div class='sub'>支持 {name} {artist} {id} {source} 占位符，留空恢复默认</div>"
+            + "<div class='card'><b>酷我音乐 Cookie / websid 登录</b><div class='sub'>粘贴酷我网页端 Cookie（含 userid / websid）一键同步至投影仪</div>"
+            + "<input id='kwck' type='text' placeholder='粘贴酷我 Cookie 或 userid=...; websid=...'>"
+            + "<button onclick='saveKuwoCookie()'>发送到投影仪登录酷我音乐</button></div>"
+            + "<div class='card'><b>酷狗音乐 Token 快捷登录</b><div class='sub'>除电视扫码外，也可粘贴酷狗 userid:token 快速导入</div>"
+            + "<input id='kgtk' type='text' placeholder='粘贴酷狗 userid:token'>"
+            + "<button onclick='saveKugouToken()'>发送到投影仪登录酷狗音乐</button></div>"
+            + "<div class='card'><b>自定义播放源 API 地址</b><div class='sub'>支持 {name} {artist} {id} {source} 占位符，留空恢复默认</div>"
             + "<input id='src' type='text' value='" + custom + "' placeholder='https://your-source/api?name={name}&artist={artist}'>"
             + "<button onclick='saveSrc()'>保存自定义音源</button></div>"
             + "<div class='card'><b>局域网传歌（FLAC / MP3 / M4A）</b><div style='height:10px'></div>"
@@ -297,6 +317,10 @@ final class LanCompanionServer {
             + "await fetch('/api/cookie',{method:'POST',body:JSON.stringify({cookie:c})});tip('已发送网易云凭证到投影仪，请看电视屏幕');}"
             + "async function saveQishuiCookie(){const c=document.getElementById('qsck').value.trim();if(!c)return;"
             + "await fetch('/api/qishui-cookie',{method:'POST',body:JSON.stringify({cookie:c})});tip('已发送汽水凭证到投影仪，请看电视屏幕');}"
+            + "async function saveKuwoCookie(){const c=document.getElementById('kwck').value.trim();if(!c)return;"
+            + "await fetch('/api/kuwo-cookie',{method:'POST',body:JSON.stringify({cookie:c})});tip('已发送酷我凭证到投影仪，请看电视屏幕');}"
+            + "async function saveKugouToken(){const t=document.getElementById('kgtk').value.trim();if(!t)return;"
+            + "await fetch('/api/kugou-token',{method:'POST',body:JSON.stringify({token:t})});tip('已发送酷狗凭证到投影仪，请看电视屏幕');}"
             + "async function uploadFile(){const f=document.getElementById('file').files[0];if(!f){tip('请先选择音频文件');return;}"
             + "tip('正在上传 '+f.name+' ...');const r=await fetch('/api/upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});"
             + "if(r.ok)tip('上传成功，已加入本地音乐库并播放！');else tip('上传失败');}"
