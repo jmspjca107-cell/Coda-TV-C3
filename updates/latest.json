@@ -1,9 +1,9 @@
 {
-  "versionCode": 10802,
-  "versionName": "1.8.2",
-  "tag": "v1.8.2",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.8.2/Coda-TV-C3-1.8.2.apk",
-  "sha256": "58c584231b613963936ed31c9a7d0a0fc76baabd60af59b624f07caddc94a6fa",
-  "sizeBytes": 5622910,
-  "notes": "1. 侧边栏恢复为经典 v1.6.0 固定毛玻璃弹性滑块样式（滑动拉伸回弹高亮 + 多平台账号卡片）\n2. 完整保留「听歌统计」看板、网易云真实听歌打卡、01 音浪滑块进度条、启动默认界面设置、三环水波纹开屏与应用内一键 OTA 更新"
+  "versionCode": 10900,
+  "versionName": "1.9.0",
+  "tag": "v1.9.0",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.0/Coda-TV-C3-1.9.0.apk",
+  "sha256": "e88bf18862fac8ba2a8cdca63cbf0e494149986c04ad07b7869ff2c85c13e716",
+  "sizeBytes": 5753982,
+  "notes": "1. 全新品牌升级：正式更名为「听屿 lsleon」，更换暖白浮雕孤屿应用图标与 TV 横幅\n2. 全新三幕呼应式开屏动画：屏幕外向内收缩的三重水波纹 → 中央孤屿轮廓有机变形渐显 → 向外散开水波纹映现主界面\n3. 保持经典固定毛玻璃弹性侧栏与全部播放/统计/OTA 功能"
 }

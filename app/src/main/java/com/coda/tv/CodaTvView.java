@@ -150,10 +150,11 @@ final class CodaTvView extends View {
     private final Path orbitLensPath = new Path();
     private final float[] tmpMotion3 = new float[3];
 
-    // ---- v1.7 Fluid Motion Engine State ----
-    private static final long SPLASH_HOLD_MS = 460L;
+    // ---- v1.9 Symmetrical Tidal Splash Engine State (Inward Ripples -> Morphing Island -> Outward Portal) ----
+    private static final long SPLASH_INWARD_MS = 920L;
+    private static final long SPLASH_HOLD_MS = 1360L;
     private static final long SPLASH_RIPPLE_MS = 1040L;
-    private static final long SPLASH_TOTAL_MS = 1540L;
+    private static final long SPLASH_TOTAL_MS = SPLASH_HOLD_MS + SPLASH_RIPPLE_MS;
     private long splashStartMs = -1L;
     private boolean splashDone = false;
 
@@ -349,7 +350,7 @@ final class CodaTvView extends View {
     private String qqNickname = "";
     private boolean qishuiLoggedIn = false;
     private String qishuiNickname = "";
-    private String statusBanner = "欢迎使用 Coda TV";
+    private String statusBanner = "欢迎使用 听屿 lsleon";
     private String toastText = "";
     private long toastUntilMs = 0;
 
@@ -970,9 +971,12 @@ final class CodaTvView extends View {
     }
 
     /**
-     * Restored iconic v1.5.0 multi-ring concentric water-ripple opening splash,
-     * rendered with a zero-clipPath single-pass GPU RadialGradient so it keeps
-     * ALL 3 rich concentric liquid wave bands & specular rings at locked 60fps!
+     * Poetic 3-Act Symmetrical Opening Splash ("潮汐聚散 · 听屿初现"):
+     * Act 1 (0..920ms): 3 staggered concentric water ripples contract smoothly inward from outside screen edges.
+     * Act 2 (460..1360ms): Organic morphing island silhouette rises out of the sea horizon inside the warm ivory
+     *   medallion as "听屿 / lsleon" glides into view, followed by a gentle anticipation breath.
+     * Act 3 (1360..2400ms): Outward expanding 3-ring GPU RadialGradient water-ripple portal (zero clipPath, 60fps)
+     *   echoes Act 1 in reverse and reveals the live Home interface.
      */
     private void drawWaterRippleSplash(Canvas canvas, long now, float dt, boolean playing) {
         long elapsed = now - splashStartMs;
@@ -982,73 +986,93 @@ final class CodaTvView extends View {
             return;
         }
 
+        final float cx = 960f;
+        final float cy = 495f;
+
         if (elapsed <= SPLASH_HOLD_MS) {
-            pFill.setShader(null);
-            pFill.setColor(Color.rgb(8, 10, 17));
+            // Serene deep twilight-ocean backdrop
+            pFill.setAlpha(255);
+            pFill.setShader(new LinearGradient(
+                0, 0, W, H,
+                Color.rgb(9, 13, 22), Color.rgb(15, 22, 34), Shader.TileMode.CLAMP
+            ));
             canvas.drawRect(0, 0, W, H, pFill);
+            pFill.setShader(null);
 
-            float introT = MotionKit.easeOutCubic(MotionKit.clamp01(elapsed / 240f));
-            drawGlowOrb(canvas, 960f, 515f, 350f * (0.86f + 0.14f * introT),
-                Color.argb(Math.round(62f * introT), 42, 128, 255));
+            float gatherT = MotionKit.clamp01(elapsed / (float) SPLASH_INWARD_MS);
+            float ambientR = 520f - 160f * MotionKit.easeOutCubic(gatherT);
+            drawGlowOrb(canvas, cx, cy, ambientR,
+                Color.argb(Math.round(44f + 38f * gatherT), 116, 168, 214));
 
-            float antic = 1f;
-            if (elapsed > 350L) {
-                antic = 1f - 0.08f * MotionKit.easeOutCubic((elapsed - 350f) / (float) (SPLASH_HOLD_MS - 350L));
+            // Act 1: 3 staggered concentric water ripples contracting from outside screen inward to center!
+            long[] delays = {0L, 140L, 280L};
+            float[] startRadii = {1280f, 1340f, 1400f};
+            for (int i = 0; i < 3; i++) {
+                float rt = MotionKit.clamp01((elapsed - delays[i]) / 740f);
+                if (rt <= 0.005f || rt >= 0.995f) continue;
+                float easeInward = 1f - (float) Math.pow(1f - rt, 3.4);
+                float r = startRadii[i] + (88f - startRadii[i]) * easeInward;
+                // Smooth swell as wave converges toward center, then blends seamlessly into medallion
+                float alphaEnv = (float) Math.sin(rt * Math.PI);
+                float ringAlpha = alphaEnv * (i == 0 ? 0.92f : (i == 1 ? 0.68f : 0.46f));
+
+                // Soft mist-blue outer liquid halo
+                pStroke.setColor(Color.argb(Math.round(78f * ringAlpha), 148, 202, 242));
+                pStroke.setStrokeWidth(10f - 5.5f * rt);
+                canvas.drawCircle(cx, cy, r, pStroke);
+
+                // Crisp warm-ivory specular water crest
+                pStroke.setColor(Color.argb(Math.round(210f * ringAlpha), 240, 236, 224));
+                pStroke.setStrokeWidth(2.8f - 1.1f * rt);
+                canvas.drawCircle(cx, cy, r - 2f, pStroke);
             }
-            float emblemScale = (0.86f + 0.14f * MotionKit.easeOutBack(introT, 1.1f)) * antic;
 
-            canvas.save();
-            canvas.translate(960f, 520f);
-            canvas.scale(emblemScale, emblemScale);
-            if (codaIconBitmap != null) {
-                tmpRect.set(-66f, -94f, 66f, 38f);
-                pBitmap.setAlpha(Math.round(255f * introT));
-                drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 30f);
-                pBitmap.setAlpha(255);
+            // Act 2: Organic Morphing Island Medallion + "听屿 / lsleon"
+            if (elapsed >= 440L) {
+                float morphRaw = MotionKit.clamp01((elapsed - 440L) / 680f);
+                float antic = 1f;
+                if (elapsed > 1220L) {
+                    antic = 1f - 0.07f * MotionKit.easeOutCubic((elapsed - 1220f) / (float) (SPLASH_HOLD_MS - 1220L));
+                }
+                drawMorphingIslandEmblem(canvas, cx, cy, morphRaw, 1f, antic);
             }
-            setText(36f, Typeface.BOLD, Color.argb(Math.round(255f * introT), 255, 255, 255), Paint.Align.CENTER);
-            canvas.drawText("Coda TV", 0f, 92f, tp);
-            setText(16f, Typeface.NORMAL, Color.argb(Math.round(165f * introT), 182, 206, 242), Paint.Align.CENTER);
-            canvas.drawText("好的音乐，没有围墙", 0f, 124f, tp);
-            canvas.restore();
             return;
         }
 
-        // 1. Draw Live Main UI directly with ZERO clipPath!
+        // Act 3: Outward Expanding Water-Ripple Portal Reveal (perfect mirror echo of Act 1!)
         drawMainScene(canvas, dt, playing, now);
 
         float u = MotionKit.clamp01((elapsed - SPLASH_HOLD_MS) / (float) SPLASH_RIPPLE_MS);
         float eased = MotionKit.easeOutCubic(u);
-        float radius = 1230f * eased;
-        float outerR = Math.max(56f, radius + 44f);
-        float waveFade = 1f - MotionKit.easeInOutCubic(MotionKit.clamp01((u - 0.50f) / 0.48f));
-        float veilFade = 1f - MotionKit.easeInOutCubic(MotionKit.clamp01((u - 0.72f) / 0.28f));
+        float radius = 84f + 1220f * eased;
+        float outerR = Math.max(96f, radius + 48f);
+        float waveFade = 1f - MotionKit.easeInOutCubic(MotionKit.clamp01((u - 0.48f) / 0.50f));
+        float veilFade = 1f - MotionKit.easeInOutCubic(MotionKit.clamp01((u - 0.70f) / 0.30f));
 
-        // 2. Single-pass GPU multi-ring concentric refractive water-ripple portal + obsidian veil
         if (veilFade > 0.01f || waveFade > 0.01f) {
             float innerRatio = Math.max(0f, (radius * 0.62f) / outerR);
             float rEdge = Math.min(0.97f, radius / outerR);
             float span = Math.max(0.02f, rEdge - innerRatio);
 
-            int crest1 = Math.round(128f * waveFade);
-            int crest2 = Math.round(80f * waveFade);
-            int crest3 = Math.round(46f * waveFade);
-            int trough1 = Math.round(86f * waveFade);
-            int trough2 = Math.round(48f * waveFade);
-            int rimDark = Math.round(172f * Math.max(waveFade, veilFade));
+            int crest1 = Math.round(136f * waveFade);
+            int crest2 = Math.round(86f * waveFade);
+            int crest3 = Math.round(48f * waveFade);
+            int trough1 = Math.round(84f * waveFade);
+            int trough2 = Math.round(46f * waveFade);
+            int rimDark = Math.round(176f * Math.max(waveFade, veilFade));
 
             pFill.setAlpha(255);
             pFill.setShader(new RadialGradient(
-                960f, 540f, outerR,
+                cx, cy, outerR,
                 new int[]{
                     Color.TRANSPARENT,
-                    Color.argb(crest3, 175, 222, 255),
-                    Color.argb(trough2, 8, 16, 34),
-                    Color.argb(crest2, 205, 236, 255),
-                    Color.argb(trough1, 6, 13, 28),
-                    Color.argb(crest1, 232, 246, 255),
-                    Color.argb(rimDark, 6, 9, 17),
-                    Color.argb(Math.round(255f * veilFade), 8, 10, 17)
+                    Color.argb(crest3, 178, 214, 240),
+                    Color.argb(trough2, 10, 16, 28),
+                    Color.argb(crest2, 216, 232, 244),
+                    Color.argb(trough1, 8, 13, 24),
+                    Color.argb(crest1, 244, 240, 230),
+                    Color.argb(rimDark, 9, 13, 22),
+                    Color.argb(Math.round(255f * veilFade), 10, 14, 23)
                 },
                 new float[]{
                     innerRatio,
@@ -1065,39 +1089,149 @@ final class CodaTvView extends View {
             canvas.drawRect(0, 0, W, H, pFill);
             pFill.setShader(null);
 
-            if (radius > 16f && waveFade > 0.02f) {
-                pStroke.setColor(Color.argb(Math.round(180f * waveFade), 220, 240, 255));
-                pStroke.setStrokeWidth(3.4f);
-                canvas.drawCircle(960f, 540f, radius - 4f, pStroke);
-                if (radius > 54f) {
-                    pStroke.setColor(Color.argb(Math.round(115f * waveFade), 160, 214, 255));
+            if (radius > 20f && waveFade > 0.02f) {
+                pStroke.setColor(Color.argb(Math.round(192f * waveFade), 242, 238, 228));
+                pStroke.setStrokeWidth(3.2f);
+                canvas.drawCircle(cx, cy, radius - 4f, pStroke);
+                if (radius > 60f) {
+                    pStroke.setColor(Color.argb(Math.round(122f * waveFade), 166, 212, 244));
                     pStroke.setStrokeWidth(2.2f);
-                    canvas.drawCircle(960f, 540f, radius - 44f, pStroke);
+                    canvas.drawCircle(cx, cy, radius - 46f, pStroke);
                 }
-                if (radius > 110f) {
-                    pStroke.setColor(Color.argb(Math.round(64f * waveFade), 132, 198, 255));
+                if (radius > 118f) {
+                    pStroke.setColor(Color.argb(Math.round(68f * waveFade), 140, 194, 234));
                     pStroke.setStrokeWidth(1.5f);
-                    canvas.drawCircle(960f, 540f, radius - 92f, pStroke);
+                    canvas.drawCircle(cx, cy, radius - 96f, pStroke);
                 }
             }
         }
 
-        // Smooth center logo fade-out in first 20% of ripple expansion
-        if (u < 0.22f) {
-            float logoFade = 1f - MotionKit.easeOutCubic(u / 0.22f);
-            float sc = 0.92f - 0.16f * u;
-            canvas.save();
-            canvas.translate(960f, 520f);
-            canvas.scale(sc, sc);
-            if (codaIconBitmap != null) {
-                tmpRect.set(-66f, -94f, 66f, 38f);
-                pBitmap.setAlpha(Math.round(255f * logoFade));
-                drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 30f);
-                pBitmap.setAlpha(255);
-            }
-            setText(36f, Typeface.BOLD, Color.argb(Math.round(255f * logoFade), 255, 255, 255), Paint.Align.CENTER);
-            canvas.drawText("Coda TV", 0f, 92f, tp);
-            canvas.restore();
+        // Smooth morph-dissolve of central island emblem into the expanding wave
+        if (u < 0.24f) {
+            float logoFade = 1f - MotionKit.easeOutCubic(u / 0.24f);
+            float sc = 0.93f + 0.14f * u;
+            drawMorphingIslandEmblem(canvas, cx, cy, 1f, logoFade, sc);
+        }
+    }
+
+    /**
+     * Draws the signature "听屿 / lsleon" embossed warm-ivory circular medallion with an
+     * organic morphing island silhouette rising smoothly out of the horizon line.
+     */
+    private void drawMorphingIslandEmblem(Canvas canvas, float cx, float cy, float morphT, float masterAlpha, float scaleMul) {
+        float medIn = MotionKit.easeOutCubic(MotionKit.clamp01(morphT / 0.52f));
+        float medAlpha = medIn * masterAlpha;
+        if (medAlpha <= 0.01f) return;
+
+        float sc = (0.78f + 0.22f * MotionKit.easeOutBack(medIn, 1.05f)) * scaleMul;
+        canvas.save();
+        canvas.translate(cx, cy);
+        canvas.scale(sc, sc);
+
+        // Soft warm-ivory ambient halo
+        pFill.setShader(null);
+        pFill.setColor(MotionKit.scaleAlpha(Color.argb(46, 244, 238, 222), medAlpha));
+        canvas.drawCircle(0f, 0f, 128f, pFill);
+
+        // Outer delicate vinyl/ripple ring
+        pStroke.setColor(MotionKit.scaleAlpha(Color.argb(115, 236, 230, 216), medAlpha));
+        pStroke.setStrokeWidth(1.8f);
+        canvas.drawCircle(0f, 0f, 114f, pStroke);
+
+        // Warm ivory embossed squircle-circle medallion matching app icon
+        pFill.setAlpha(Math.round(255f * medAlpha));
+        pFill.setShader(new LinearGradient(
+            -84f, -84f, 84f, 84f,
+            Color.rgb(250, 247, 238), Color.rgb(235, 229, 214), Shader.TileMode.CLAMP
+        ));
+        canvas.drawCircle(0f, 0f, 84f, pFill);
+        pFill.setShader(null);
+        pFill.setAlpha(255);
+
+        pStroke.setColor(MotionKit.scaleAlpha(Color.argb(145, 206, 200, 186), medAlpha));
+        pStroke.setStrokeWidth(2.2f);
+        canvas.drawCircle(0f, 0f, 84f, pStroke);
+
+        // Inner embossed ring
+        pStroke.setColor(MotionKit.scaleAlpha(Color.argb(95, 178, 174, 164), medAlpha));
+        pStroke.setStrokeWidth(1.4f);
+        canvas.drawCircle(0f, 0f, 64f, pStroke);
+
+        // 1) Horizontal sea horizon line drawing outward from center
+        float lineT = MotionKit.easeOutCubic(MotionKit.clamp01((morphT - 0.08f) / 0.44f));
+        float horizonY = 10f;
+        float lineHalf = 58f * lineT;
+        if (lineHalf > 1f) {
+            pStroke.setColor(MotionKit.scaleAlpha(Color.rgb(92, 104, 118), masterAlpha));
+            pStroke.setStrokeWidth(2.2f);
+            pStroke.setStrokeCap(Paint.Cap.ROUND);
+            canvas.drawLine(-lineHalf, horizonY, lineHalf, horizonY, pStroke);
+            pStroke.setStrokeCap(Paint.Cap.BUTT);
+        }
+
+        // 2) Organic Morphing Island Silhouette rising from flat sea-line -> rolling 3-hump island!
+        float riseRaw = MotionKit.clamp01((morphT - 0.16f) / 0.68f);
+        if (riseRaw > 0.01f) {
+            float riseH = MotionKit.easeOutBack(riseRaw, 1.25f);
+            float spreadW = 0.50f + 0.50f * MotionKit.easeOutCubic(riseRaw);
+            float waveMorph = (float) Math.sin(riseRaw * Math.PI) * 5.5f;
+
+            float baseHalf = 40f * spreadW;
+            float peakY = horizonY - 31f * riseH;
+            float leftShoulderY = horizonY - (14f + waveMorph) * riseH;
+            float rightShoulderY = horizonY - (16f - waveMorph * 0.7f) * riseH;
+
+            clipPath.reset();
+            clipPath.moveTo(-baseHalf, horizonY);
+            clipPath.cubicTo(
+                -baseHalf * 0.88f, horizonY - 5f * riseH,
+                -baseHalf * 0.68f, leftShoulderY,
+                -baseHalf * 0.44f, leftShoulderY - 3f * riseH
+            );
+            clipPath.cubicTo(
+                -baseHalf * 0.24f, peakY + 2f * riseH,
+                -baseHalf * 0.10f, peakY,
+                0f, peakY
+            );
+            clipPath.cubicTo(
+                baseHalf * 0.14f, peakY,
+                baseHalf * 0.32f, rightShoulderY - 4f * riseH,
+                baseHalf * 0.52f, rightShoulderY
+            );
+            clipPath.cubicTo(
+                baseHalf * 0.76f, rightShoulderY + 4f * riseH,
+                baseHalf * 0.90f, horizonY - 4f * riseH,
+                baseHalf, horizonY
+            );
+            clipPath.close();
+
+            pFill.setShader(null);
+            pFill.setColor(MotionKit.scaleAlpha(Color.rgb(94, 106, 118), masterAlpha * MotionKit.clamp01(riseRaw * 2.2f)));
+            canvas.drawPath(clipPath, pFill);
+        }
+
+        // 3) Serene secondary water-reflection line below horizon
+        float reflT = MotionKit.easeOutCubic(MotionKit.clamp01((morphT - 0.34f) / 0.52f));
+        float reflHalf = 44f * reflT;
+        if (reflHalf > 1f) {
+            pStroke.setColor(MotionKit.scaleAlpha(Color.argb(195, 104, 116, 130), masterAlpha));
+            pStroke.setStrokeWidth(1.9f);
+            pStroke.setStrokeCap(Paint.Cap.ROUND);
+            canvas.drawLine(-reflHalf, horizonY + 15f, reflHalf, horizonY + 15f, pStroke);
+            pStroke.setStrokeCap(Paint.Cap.BUTT);
+        }
+
+        canvas.restore();
+
+        // 4) Brand Title "听屿" + "l s l e o n" gliding gently into place below medallion
+        float textT = MotionKit.easeOutCubic(MotionKit.clamp01((morphT - 0.30f) / 0.60f));
+        float tAlpha = textT * masterAlpha;
+        if (tAlpha > 0.02f) {
+            float dy = 18f * (1f - textT);
+            setText(42f, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(248, 244, 234), tAlpha), Paint.Align.CENTER);
+            canvas.drawText("听屿", cx, cy + 168f + dy, tp);
+            setText(19f, Typeface.NORMAL, MotionKit.scaleAlpha(Color.rgb(174, 194, 216), tAlpha), Paint.Align.CENTER);
+            canvas.drawText("l s l e o n", cx, cy + 204f + dy, tp);
         }
     }
 
@@ -1275,17 +1409,20 @@ final class CodaTvView extends View {
         canvas.drawRoundRect(tmpRect, 28, 28, pStroke);
 
         if (codaIconBitmap != null) {
-            tmpRect.set(52, 50, 102, 100);
+            tmpRect.set(50, 50, 100, 100);
             drawRoundedBitmap(canvas, codaIconBitmap, tmpRect, 12);
         }
-        setText(32, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
-        canvas.drawText("Coda", 116, 86, tp);
+        setText(30, Typeface.BOLD, Color.rgb(248, 245, 236), Paint.Align.LEFT);
+        canvas.drawText("听屿", 112, 85, tp);
 
-        tmpRect.set(206, 59, 256, 89);
-        pFill.setColor(Color.rgb(34, 122, 255));
-        canvas.drawRoundRect(tmpRect, 8, 8, pFill);
-        setText(16, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
-        canvas.drawText("TV", 231, 80, tp);
+        tmpRect.set(184, 60, 264, 88);
+        pFill.setColor(Color.argb(46, 244, 238, 224));
+        canvas.drawRoundRect(tmpRect, 10, 10, pFill);
+        pStroke.setColor(Color.argb(85, 232, 226, 212));
+        pStroke.setStrokeWidth(1.2f);
+        canvas.drawRoundRect(tmpRect, 10, 10, pStroke);
+        setText(15, Typeface.BOLD, Color.rgb(228, 234, 244), Paint.Align.CENTER);
+        canvas.drawText("lsleon", 224, 79, tp);
 
         // Idle backdrop for Account card (underneath elastic sliding highlight)
         tmpRect.set(44, 122, 288, 200);
@@ -2360,7 +2497,7 @@ final class CodaTvView extends View {
             canvas.drawRoundRect(tmpRect, 28, 28, pStroke);
 
             setText(18, Typeface.BOLD, MotionKit.scaleAlpha(Color.rgb(148, 202, 255), heroA), Paint.Align.LEFT);
-            canvas.drawText("累计听歌总览 · Coda TV", 384, 144, tp);
+            canvas.drawText("累计听歌总览 · 听屿 lsleon", 384, 144, tp);
 
             String bigTime = formatDurationHero(st.totalSeconds);
             setText(58, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, heroA), Paint.Align.LEFT);
@@ -2770,7 +2907,7 @@ final class CodaTvView extends View {
         setText(34, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, hdrT), Paint.Align.LEFT);
         canvas.drawText("音源与设置", 344, 72 + 12f * (1f - hdrT), tp);
         setText(16, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(165, 196, 212, 238), hdrT), Paint.Align.LEFT);
-        canvas.drawText("Coda TV v" + appVersionText + " · 大眼橙 C3 专属原生音乐客户端（支持应用内一键在线更新）", 344, 108 + 12f * (1f - hdrT), tp);
+        canvas.drawText("听屿 lsleon v" + appVersionText + " · 大眼橙 C3 专属原生音乐客户端（支持应用内一键在线更新）", 344, 108 + 12f * (1f - hdrT), tp);
 
         String customDisplay = client.getCustomSourceUrl().isEmpty() ? "未配置（点击输入或手机扫码配置）" : ellipsize(client.getCustomSourceUrl(), 440);
         String accSummary = "网易云:" + (neteaseLoggedIn ? "✓" : "未登")
@@ -3375,7 +3512,7 @@ final class CodaTvView extends View {
         Models.ResolvedStream stream = audio.currentStream();
 
         setText(16, Typeface.BOLD, Color.argb(175, 255, 255, 255), Paint.Align.LEFT);
-        canvas.drawText("Coda TV  ·  沉浸播放", 112, 54, tp);
+        canvas.drawText("听屿 lsleon  ·  沉浸播放", 112, 54, tp);
         String rightHint = (currentLyrics.sourceLabel.isEmpty() ? "" : currentLyrics.sourceLabel + "  ·  ")
             + "↑ 浏览右侧列表  ·  菜单键 换源  ·  返回键 回到列表";
         setText(15, Typeface.NORMAL, Color.argb(155, 232, 240, 255), Paint.Align.RIGHT);
