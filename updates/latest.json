@@ -1,9 +1,9 @@
 {
-  "versionCode": 10903,
-  "versionName": "1.9.3",
-  "tag": "v1.9.3",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.3/Coda-TV-C3-1.9.3.apk",
-  "sha256": "dd78e7d4832f52dd2a528793e5722b315fe099751d72b5d84b04fe383ef786f1",
-  "sizeBytes": 5696638,
-  "notes": "1. 重绘无缝满铺暖白浮雕桌面横幅与图标：彻底消除“框中框”割裂感，暖白象牙底铺满整张 16:9 卡片，中央高清矢量重绘唱片浮雕圆环、缺口内环与孤屿水线"
+  "versionCode": 10904,
+  "versionName": "1.9.4",
+  "tag": "v1.9.4",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.4/Coda-TV-C3-1.9.4.apk",
+  "sha256": "ee23909351135a06046759e5a82b5e8061f9f3a974092207379b43d7318cd43a",
+  "sizeBytes": 5700734,
+  "notes": "1. 修复汽水音乐「私人雷达」及汽水专属歌曲无法播放的问题：新增汽水官方 M4A 音频流解析 + 跨平台歌名智能去括号匹配，完整版与官方保底无缝衔接\n2. 扩充汽水私人雷达选曲池（并发拉取更多种子歌单，曲目更丰富稳定）"
 }

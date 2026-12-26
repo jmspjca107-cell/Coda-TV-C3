@@ -1498,10 +1498,10 @@ final class MultiPlatformClient {
             } catch (Exception ignored) {
             }
         }
-        if (seeds.size() < 2) {
+        if (seeds.size() < 4) {
             try {
                 String url = "https://api.qishui.com/luna/pc/discover/mix?" + qishuiPcQuery();
-                JSONObject res = postJson(url, "{\"block_type\":\"daily_mix\",\"count\":8}", qishuiPcHeaders(true));
+                JSONObject res = postJson(url, "{\"block_type\":\"daily_mix\",\"count\":10}", qishuiPcHeaders(true));
                 JSONArray blocks = res.optJSONArray("inner_block");
                 if (blocks != null) {
                     for (int i = 0; i < blocks.length(); i++) {
@@ -1520,7 +1520,7 @@ final class MultiPlatformClient {
             }
         }
         List<Future<List<Models.Track>>> futures = new ArrayList<>();
-        int pick = Math.min(2, seeds.size());
+        int pick = Math.min(4, seeds.size());
         for (int i = 0; i < pick; i++) {
             final String pid = seeds.get(i).id;
             futures.add(subExecutor.submit(() -> fetchQishuiPlaylistTracksSync(pid)));
@@ -1530,6 +1530,18 @@ final class MultiPlatformClient {
         for (Future<List<Models.Track>> f : futures) {
             for (Models.Track t : safeFuture(f, Collections.<Models.Track>emptyList(), 6)) {
                 if (seenTracks.add(t.id)) out.add(t);
+            }
+        }
+        // If personal seeds returned too few tracks, top up with Qishui curated playlists
+        if (out.size() < 12) {
+            List<Models.Playlist> recPls = fetchQishuiRecommendedPlaylistsSync();
+            for (int i = 0; i < Math.min(2, recPls.size()) && out.size() < 24; i++) {
+                try {
+                    for (Models.Track t : fetchQishuiPlaylistTracksSync(recPls.get(i).id)) {
+                        if (seenTracks.add(t.id)) out.add(t);
+                    }
+                } catch (Exception ignored) {
+                }
             }
         }
         return out;
@@ -1931,6 +1943,8 @@ final class MultiPlatformClient {
         }
         run(cb, () -> {
             List<Models.ResolvedStream> found = new ArrayList<>();
+            Future<Models.ResolvedStream> fQs = track.platform == Models.Platform.QISHUI
+                ? subExecutor.submit(() -> tryQishuiOfficialForTrack(track)) : null;
             Future<Models.ResolvedStream> fQq = subExecutor.submit(() -> tryQqOfficialForTrack(track));
             Future<Models.ResolvedStream> fNcm = subExecutor.submit(() -> tryNeteaseForTrack(track, false));
             Future<Models.ResolvedStream> fBili = subExecutor.submit(() -> tryBilibiliForTrack(track));
@@ -1938,12 +1952,14 @@ final class MultiPlatformClient {
             Future<Models.ResolvedStream> fCustom = subExecutor.submit(() -> tryCustomSourceForTrack(track));
 
             Models.ResolvedStream sCustom = safeFuture(fCustom, null, 8);
+            Models.ResolvedStream sQs = fQs == null ? null : safeFuture(fQs, null, 8);
             Models.ResolvedStream sQq = safeFuture(fQq, null, 8);
             Models.ResolvedStream sNcm = safeFuture(fNcm, null, 8);
             Models.ResolvedStream sBili = safeFuture(fBili, null, 10);
             Models.ResolvedStream sKw = safeFuture(fKw, null, 8);
 
             if (sCustom != null) found.add(sCustom);
+            if (sQs != null) found.add(sQs);
             if (sQq != null) found.add(sQq);
             if (sNcm != null) found.add(sNcm);
             if (sBili != null) found.add(sBili);
@@ -1972,6 +1988,11 @@ final class MultiPlatformClient {
             Models.ResolvedStream b = tryBilibiliForTrack(track);
             if (b != null) return b;
             throw new IOException("B站高音质未能匹配该原唱歌曲");
+        }
+        if (forced == Models.Platform.QISHUI) {
+            Models.ResolvedStream qs = tryQishuiOfficialForTrack(track);
+            if (qs != null) return qs;
+            throw new IOException("汽水音乐官方暂无可用音频流");
         }
         if (forced == Models.Platform.KUWO) {
             Models.ResolvedStream k = tryKuwoForTrack(track);
@@ -2002,6 +2023,16 @@ final class MultiPlatformClient {
             if (mode == Models.SourceMode.OFFICIAL) {
                 if (trialFallback != null) return trialFallback;
                 throw new IOException("该歌曲在网易云需要会员或暂无版权");
+            }
+        } else if (track.platform == Models.Platform.QISHUI) {
+            // Try Qishui official share stream first; if full-length, play immediately!
+            // If it's a 30s-60s official preview, save as guaranteed fallback while searching full track cross-platform.
+            Models.ResolvedStream qs = tryQishuiOfficialForTrack(track);
+            if (qs != null && !qs.isTrial) return qs;
+            if (qs != null) trialFallback = qs;
+            if (mode == Models.SourceMode.OFFICIAL) {
+                if (trialFallback != null) return trialFallback;
+                throw new IOException("汽水音乐官方暂不可播，建议切换为自动智能换源");
             }
         } else if (track.platform == Models.Platform.KUWO || mode == Models.SourceMode.KUWO_FIRST) {
             Models.ResolvedStream kw = tryKuwoForTrack(track);
@@ -2052,8 +2083,13 @@ final class MultiPlatformClient {
                 mediaMid = track.extraId.isEmpty() ? songMid : track.extraId;
                 isFallback = false;
             } else {
-                List<Models.Track> cands = searchQqSync(track.name + " " + primaryArtistOf(track.artist), 6);
+                String cleanTitle = searchTitleOf(track.name);
+                List<Models.Track> cands = searchQqSync(cleanTitle + " " + primaryArtistOf(track.artist), 8);
                 Models.Track best = pickStrictOriginalMatch(track, cands);
+                if (best == null && !cleanTitle.equals(track.name)) {
+                    cands = searchQqSync(track.name + " " + primaryArtistOf(track.artist), 6);
+                    best = pickStrictOriginalMatch(track, cands);
+                }
                 if (best == null) return null;
                 songMid = best.platformId;
                 mediaMid = best.extraId.isEmpty() ? songMid : best.extraId;
@@ -2181,7 +2217,8 @@ final class MultiPlatformClient {
     private Models.ResolvedStream tryBilibiliForTrack(Models.Track track) {
         try {
             String primaryArtist = primaryArtistOf(track.artist);
-            String keyword = track.name + (primaryArtist.isEmpty() ? "" : (" " + primaryArtist));
+            String cleanTitle = searchTitleOf(track.name);
+            String keyword = cleanTitle + (primaryArtist.isEmpty() ? "" : (" " + primaryArtist));
             Map<String, String> biliHeaders = mapOf(
                 "Referer", "https://www.bilibili.com/",
                 "Origin", "https://www.bilibili.com",
@@ -2192,6 +2229,13 @@ final class MultiPlatformClient {
             JSONObject sJson = getJson(searchUrl, biliHeaders);
             JSONObject sData = sJson.optJSONObject("data");
             JSONArray results = sData == null ? null : sData.optJSONArray("result");
+            if ((results == null || results.length() == 0) && !cleanTitle.equals(track.name)) {
+                String rawUrl = "https://api.bilibili.com/x/web-interface/search/type?search_type=video&page=1&page_size=14&keyword="
+                    + URLEncoder.encode(track.name + (primaryArtist.isEmpty() ? "" : (" " + primaryArtist)), "UTF-8");
+                sJson = getJson(rawUrl, biliHeaders);
+                sData = sJson.optJSONObject("data");
+                results = sData == null ? null : sData.optJSONArray("result");
+            }
             if (results == null || results.length() == 0) return null;
 
             long targetSec = track.durationMs > 0 ? (track.durationMs / 1000L) : 0L;
@@ -2395,11 +2439,93 @@ final class MultiPlatformClient {
         }
     }
 
+    // ---- Qishui Official Stream Resolver (music.douyin.com/qishui/share/track) ----
+
+    private Models.ResolvedStream tryQishuiOfficialForTrack(Models.Track track) {
+        if (track == null || track.platform != Models.Platform.QISHUI || track.platformId == null || track.platformId.isEmpty()) {
+            return null;
+        }
+        try {
+            String shareUrl = "https://music.douyin.com/qishui/share/track?track_id=" + URLEncoder.encode(track.platformId, "UTF-8");
+            String ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("User-Agent", ua);
+            headers.put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+            if (isQishuiLoggedIn()) {
+                headers.put("Cookie", getQishuiCookie());
+            }
+            String html = getText(shareUrl, headers);
+            int marker = html.indexOf("_ROUTER_DATA");
+            if (marker < 0) return null;
+            int jsonStart = html.indexOf('{', marker);
+            int scriptEnd = html.indexOf("</script>", jsonStart);
+            if (jsonStart < 0 || scriptEnd <= jsonStart) return null;
+            String rawJson = html.substring(jsonStart, scriptEnd).trim();
+            if (rawJson.endsWith(";")) rawJson = rawJson.substring(0, rawJson.length() - 1).trim();
+
+            JSONObject router = new JSONObject(rawJson);
+            JSONObject loader = router.optJSONObject("loaderData");
+            JSONObject page = loader == null ? null : loader.optJSONObject("track_page");
+            JSONObject opt = page == null ? null : page.optJSONObject("audioWithLyricsOption");
+            if (opt == null) return null;
+
+            String audioUrl = optCleanString(opt, "url");
+            if (!audioUrl.startsWith("http")) return null;
+
+            // Fast HEAD check to detect whether Qishui returned full-length audio or 30s-60s audition clip
+            long contentLen = -1L;
+            try {
+                Request headReq = new Request.Builder()
+                    .url(audioUrl)
+                    .head()
+                    .header("User-Agent", ua)
+                    .build();
+                try (Response hr = http.newCall(headReq).execute()) {
+                    if (!hr.isSuccessful()) return null;
+                    String cl = hr.header("Content-Length");
+                    if (cl != null) contentLen = Long.parseLong(cl.trim());
+                }
+            } catch (Exception ignored) {
+            }
+
+            boolean isShortClip = (contentLen > 0 && contentLen < 1_100_000L)
+                && (track.durationMs <= 0 || track.durationMs > 75_000L);
+            Map<String, String> playHeaders = new LinkedHashMap<>();
+            playHeaders.put("User-Agent", ua);
+            playHeaders.put("Referer", "https://music.douyin.com/");
+            return new Models.ResolvedStream(
+                audioUrl,
+                Models.Platform.QISHUI,
+                "汽水音乐官方",
+                isShortClip ? "官方试听 M4A" : "官方原声 M4A",
+                false,
+                isShortClip,
+                playHeaders
+            );
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String searchTitleOf(String rawName) {
+        if (rawName == null) return "";
+        String cleaned = rawName
+            .replaceAll("\\s*[\\(（\\[【][^\\)）\\]】]{2,}[\\)）\\]】]\\s*", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
+        return cleaned.isEmpty() ? rawName.trim() : cleaned;
+    }
+
     private String findMatchingKuwoRid(Models.Track track) {
         try {
             String primaryArtist = primaryArtistOf(track.artist);
-            List<Models.Track> candidates = searchKuwoSync(track.name + " " + primaryArtist, 8);
+            String cleanTitle = searchTitleOf(track.name);
+            List<Models.Track> candidates = searchKuwoSync(cleanTitle + " " + primaryArtist, 8);
             Models.Track best = pickStrictOriginalMatch(track, candidates);
+            if (best == null && !cleanTitle.equals(track.name)) {
+                candidates = searchKuwoSync(track.name + " " + primaryArtist, 8);
+                best = pickStrictOriginalMatch(track, candidates);
+            }
             return best == null ? "" : best.platformId;
         } catch (Exception ignored) {
             return "";
@@ -2412,8 +2538,13 @@ final class MultiPlatformClient {
         if (cached != null) return cached;
         try {
             String primaryArtist = primaryArtistOf(track.artist);
-            List<Models.Track> candidates = searchNeteaseSync(track.name + " " + primaryArtist, 8);
+            String cleanTitle = searchTitleOf(track.name);
+            List<Models.Track> candidates = searchNeteaseSync(cleanTitle + " " + primaryArtist, 8);
             Models.Track best = pickStrictOriginalMatch(track, candidates);
+            if (best == null && !cleanTitle.equals(track.name)) {
+                candidates = searchNeteaseSync(track.name + " " + primaryArtist, 8);
+                best = pickStrictOriginalMatch(track, candidates);
+            }
             String id = best == null ? "" : best.platformId;
             ncmIdMatchCache.put(track.id, id);
             return id;
