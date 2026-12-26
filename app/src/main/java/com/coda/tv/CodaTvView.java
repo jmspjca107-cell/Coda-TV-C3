@@ -136,7 +136,8 @@ final class CodaTvView extends View {
         SOURCE_PICKER,
         QUEUE_DRAWER,
         UPDATE_DIALOG,
-        API_MANAGER
+        API_MANAGER,
+        PARTICLE_SETTINGS
     }
 
     private final Host host;
@@ -174,8 +175,8 @@ final class CodaTvView extends View {
     private float touchScrubFrac = 0f;
     private long lastScrubActionMs = 0L;
 
-    // ---- v2.0.1 Bottom Ambient Rising/Falling White Particles ----
-    private static final int PARTICLE_COUNT = 68;
+    // ---- v2.0.2 Bottom Ambient Rising/Falling White Particles (Now Playing only, real-time 60fps physics) ----
+    private static final int PARTICLE_COUNT = 220;
     private final float[] pX = new float[PARTICLE_COUNT];
     private final float[] pY = new float[PARTICLE_COUNT];
     private final float[] pVy = new float[PARTICLE_COUNT];
@@ -185,6 +186,7 @@ final class CodaTvView extends View {
     private final float[] pMaxRise = new float[PARTICLE_COUNT];
     private final float[] pAlphaMul = new float[PARTICLE_COUNT];
     private float bottomParticleEnergy = 0f;
+    private int particleSettingsIdx = 0;
 
     // ---- v1.8 OTA In-App Update State ----
     private String appVersionText = "1.8.0";
@@ -407,41 +409,75 @@ final class CodaTvView extends View {
             float h1 = ((i * 73 + 19) % 100) / 100f;
             float h2 = ((i * 41 + 37) % 100) / 100f;
             float h3 = ((i * 29 + 53) % 100) / 100f;
-            pX[i] = (i + 0.5f) * (W / PARTICLE_COUNT) + (h1 - 0.5f) * 24f;
-            pBaseSpeed[i] = 22f + h2 * 44f;
-            pRadius[i] = 1.25f + h3 * 2.15f;
-            pPhase[i] = h1 * 6.28318f + i * 0.43f;
-            pMaxRise[i] = 220f + h2 * 220f;
-            pAlphaMul[i] = 0.48f + h3 * 0.52f;
-            pY[i] = H + 12f + h1 * 180f;
+            float h4 = ((i * 61 + 11) % 100) / 100f;
+            // Golden-ratio low-discrepancy X distribution ensures even 0..1920 coverage at 90, 150, or 220 particles!
+            float gx = (i * 0.61803398875f + 0.13f) % 1f;
+            pX[i] = gx * W;
+            pBaseSpeed[i] = 20f + h2 * 48f;
+            pRadius[i] = 0.95f + h3 * 1.65f;
+            pPhase[i] = h1 * 6.28318f + i * 0.31f;
+            pMaxRise[i] = 200f + h4 * 250f;
+            pAlphaMul[i] = 0.42f + h3 * 0.58f;
+            pY[i] = H + 8f + h4 * 220f;
             pVy[i] = 0f;
         }
     }
 
+    private int activeParticleCount() {
+        int lvl = client.getParticleDensityLevel();
+        if (lvl == 0) return 90;
+        if (lvl == 2) return 220;
+        return 150;
+    }
+
+    private float activeMistScale() {
+        int lvl = client.getParticleMistLevel();
+        if (lvl == 0) return 0f;
+        if (lvl == 1) return 0.30f;
+        if (lvl == 3) return 0.80f;
+        return 0.50f; // Default: 50% lower than v2.0.1!
+    }
+
+    private float activeParticleSpeedMul() {
+        int lvl = client.getParticleSpeedLevel();
+        if (lvl == 0) return 0.70f;
+        if (lvl == 2) return 1.40f;
+        return 1.0f;
+    }
+
     private boolean stepBottomParticles(float dt, boolean playing) {
-        float targetEnergy = playing ? 1f : 0f;
-        float rate = playing ? 2.2f : 1.15f;
+        boolean previewing = (modal == ModalType.PARTICLE_SETTINGS);
+        boolean visibleScene = nowPlayingFullscreen || npOpenSpring.value > 0.01f || previewing;
+        boolean enabled = client.isBottomParticlesEnabled();
+        boolean shouldRise = enabled && (previewing || (playing && visibleScene));
+
+        float targetEnergy = shouldRise ? 1f : 0f;
+        float rate = shouldRise ? 2.4f : 1.25f;
         bottomParticleEnergy += (targetEnergy - bottomParticleEnergy) * Math.min(1f, dt * rate);
-        if (!playing && bottomParticleEnergy < 0.006f) {
+        if (!shouldRise && bottomParticleEnergy < 0.006f) {
             bottomParticleEnergy = 0f;
             return false;
         }
-        for (int i = 0; i < PARTICLE_COUNT; i++) {
-            if (playing) {
-                float targetVy = -pBaseSpeed[i];
+        if (!visibleScene && bottomParticleEnergy <= 0.006f) return false;
+
+        int count = activeParticleCount();
+        float speedMul = activeParticleSpeedMul();
+        for (int i = 0; i < count; i++) {
+            if (shouldRise) {
+                float targetVy = -pBaseSpeed[i] * speedMul;
                 pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 3.8f);
                 pY[i] += pVy[i] * dt;
-                pX[i] += (float) Math.sin(fluidPhase * 1.6f + pPhase[i]) * 11f * dt;
+                pX[i] += (float) Math.sin(fluidPhase * 1.6f + pPhase[i]) * 10f * speedMul * dt;
                 if (pX[i] < 0f) pX[i] += W;
                 else if (pX[i] > W) pX[i] -= W;
                 if (pY[i] < H - pMaxRise[i]) {
-                    pY[i] = H + 4f + (i % 7) * 4f;
+                    pY[i] = H + 3f + (i % 9) * 3.5f;
                     pX[i] = (pX[i] + 293f) % W;
                 }
             } else {
                 // Smoothly reverse direction and sink gently down toward the bottom edge
-                float targetVy = 28f + pBaseSpeed[i] * 0.78f;
-                pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 2.6f);
+                float targetVy = (28f + pBaseSpeed[i] * 0.78f) * speedMul;
+                pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 2.8f);
                 pY[i] += pVy[i] * dt;
                 if (pY[i] > H + 28f) {
                     pY[i] = H + 28f;
@@ -449,51 +485,50 @@ final class CodaTvView extends View {
                 }
             }
         }
-        return playing || bottomParticleEnergy > 0.006f;
+        return shouldRise || bottomParticleEnergy > 0.006f;
     }
 
-    private void drawBottomAmbientParticles(Canvas canvas, boolean fullscreenMode) {
+    private void drawBottomAmbientParticles(Canvas canvas) {
+        if (!client.isBottomParticlesEnabled() && bottomParticleEnergy <= 0.008f) return;
         float energy = MotionKit.clamp01(bottomParticleEnergy);
         if (energy <= 0.008f) return;
 
-        float mistH = fullscreenMode ? 220f : 165f;
-        float mistMul = fullscreenMode ? 1.0f : 0.78f;
+        float mistScale = activeMistScale();
+        if (mistScale > 0.01f) {
+            float mistH = 210f;
+            pFill.setAlpha(255);
+            pFill.setShader(new LinearGradient(
+                0f, H - mistH, 0f, H,
+                new int[]{
+                    Color.TRANSPARENT,
+                    Color.argb(Math.round(28f * energy * mistScale), 238, 244, 255),
+                    Color.argb(Math.round(82f * energy * mistScale), 255, 255, 255)
+                },
+                new float[]{0f, 0.58f, 1f},
+                Shader.TileMode.CLAMP
+            ));
+            canvas.drawRect(0f, H - mistH, W, H, pFill);
+            pFill.setShader(null);
+        }
 
-        // 1. Soft Milky-White Bottom Horizon Mist Glow (echoing reference video!)
-        pFill.setAlpha(255);
-        pFill.setShader(new LinearGradient(
-            0f, H - mistH, 0f, H,
-            new int[]{
-                Color.TRANSPARENT,
-                Color.argb(Math.round(28f * energy * mistMul), 238, 244, 255),
-                Color.argb(Math.round(82f * energy * mistMul), 255, 255, 255)
-            },
-            new float[]{0f, 0.58f, 1f},
-            Shader.TileMode.CLAMP
-        ));
-        canvas.drawRect(0f, H - mistH, W, H, pFill);
-        pFill.setShader(null);
-
-        // 2. Delicate Luminous Rising / Falling White Micro-Particles
-        for (int i = 0; i < PARTICLE_COUNT; i++) {
+        // Delicate, abundant luminous rising / falling white stardust micro-particles
+        int count = activeParticleCount();
+        for (int i = 0; i < count; i++) {
             float y = pY[i];
-            float maxR = fullscreenMode ? pMaxRise[i] : (pMaxRise[i] * 0.72f);
+            float maxR = pMaxRise[i];
             if (y > H + 4f || y < H - maxR) continue;
             float hFrac = MotionKit.clamp01((H - y) / Math.max(1f, maxR));
-            // Smooth fade-in near bottom edge, soft stardust dissolve upward
-            float envIn = MotionKit.clamp01(hFrac / 0.12f);
-            float envOut = (float) Math.pow(1f - hFrac, 1.55);
-            float twinkle = 0.72f + 0.28f * (float) Math.sin(fluidPhase * 4.2f + pPhase[i]);
-            float a = energy * mistMul * pAlphaMul[i] * envIn * envOut * twinkle;
+            float envIn = MotionKit.clamp01(hFrac / 0.10f);
+            float envOut = (float) Math.pow(1f - hFrac, 1.50);
+            float twinkle = 0.70f + 0.30f * (float) Math.sin(fluidPhase * 4.4f + pPhase[i]);
+            float a = energy * pAlphaMul[i] * envIn * envOut * twinkle;
             if (a <= 0.015f) continue;
 
             float x = pX[i];
             float r = pRadius[i];
-            // Soft white glow halo
-            pFill.setColor(Color.argb(Math.round(58f * a), 240, 246, 255));
-            canvas.drawCircle(x, y, r * 2.5f, pFill);
-            // Crisp luminous white core
-            pFill.setColor(Color.argb(Math.round(235f * a), 255, 255, 255));
+            pFill.setColor(Color.argb(Math.round(54f * a), 240, 246, 255));
+            canvas.drawCircle(x, y, r * 2.3f, pFill);
+            pFill.setColor(Color.argb(Math.round(240f * a), 255, 255, 255));
             canvas.drawCircle(x, y, r, pFill);
         }
     }
@@ -761,6 +796,17 @@ final class CodaTvView extends View {
         modalOpenSpring.setTarget(1f);
         apiManagerIdx = client.getActiveCustomSourceSlot();
         apiTestStatus = "";
+        invalidate();
+    }
+
+    void openParticleSettingsModal() {
+        long now = SystemClock.uptimeMillis();
+        modal = ModalType.PARTICLE_SETTINGS;
+        renderedModal = ModalType.PARTICLE_SETTINGS;
+        modalEnterMs = now;
+        modalOpenSpring.snap(0f);
+        modalOpenSpring.setTarget(1f);
+        particleSettingsIdx = 0;
         invalidate();
     }
 
@@ -1122,6 +1168,8 @@ final class CodaTvView extends View {
                 drawUpdateModal(canvas, mT);
             } else if (activeModal == ModalType.API_MANAGER) {
                 drawApiManagerModal(canvas, mT);
+            } else if (activeModal == ModalType.PARTICLE_SETTINGS) {
+                drawParticleSettingsModal(canvas, mT);
             }
         }
 
@@ -1486,7 +1534,6 @@ final class CodaTvView extends View {
 
     private void drawBrowseShell(Canvas canvas, boolean playing) {
         drawFluidBackground(canvas, false);
-        drawBottomAmbientParticles(canvas, false);
 
         canvas.save();
         canvas.clipRect(326f, 16, 1898, 948);
@@ -3122,6 +3169,7 @@ final class CodaTvView extends View {
         String[][] rows = {
             {"检查软件更新", updateVal, "内置多线路国内加速下载，原地覆盖升级保留全部账号与歌单"},
             {"启动默认界面", client.getStartupPage().label, "可切换：默认主界面 / 默认歌曲详情页 / 记住上次界面"},
+            {"播放页底部粒子", client.getParticleSummaryText(), "实时物理渲染星尘粒子（仅播放页显示）：可调密度 / 底雾亮度 / 飘升速度"},
             {"音源优选模式", client.getSourceMode().label, "遇到 VIP/灰歌时严格按原唱匹配 B站高音质 / 酷我全曲"},
             {"期望播放音质", client.getPreferredQuality().label, "支持标准 128K / 320K / 无损 FLAC / Hi-Res"},
             {"AMLL 逐字歌词优选", client.isAmllEnabled() ? "已开启" : "已关闭", "自动优选 AMLL TTML / 网易云 YRC / QQ 同步歌词"},
@@ -3140,45 +3188,45 @@ final class CodaTvView extends View {
                 }
                 if (pass == 1 && i != focRow) continue;
 
-                float appear = sectionStagger(pageEnterMs, 26 + i * 28, 250);
+                float appear = sectionStagger(pageEnterMs, 22 + i * 24, 240);
                 if (appear <= 0.01f) continue;
                 String sKey = "set:" + i;
                 float ft = focusTracker.get(sKey, focused);
                 float ps = itemPressScale(sKey, frameNowMs);
-                float rowH = 84f;
-                float y = 144 + i * 94f + 18f * (1f - appear);
+                float rowH = 76f;
+                float y = 142 + i * 84f + 16f * (1f - appear);
                 float cx = 812f;
                 float cy = y + rowH * 0.5f;
 
                 canvas.save();
-                canvas.translate(cx, cy - 2.5f * ft);
+                canvas.translate(cx, cy - 2.2f * ft);
                 float sc = (0.97f + 0.03f * appear) * (1f + 0.014f * ft) * ps;
                 canvas.scale(sc, sc);
                 canvas.translate(-cx, -cy);
 
                 if (ft > 0.02f) {
-                    tmpRect.set(344, y + 5f + 5f * ft, 1280, y + rowH + 6f + 6f * ft);
+                    tmpRect.set(344, y + 4f + 4f * ft, 1280, y + rowH + 5f + 5f * ft);
                     pFill.setColor(MotionKit.scaleAlpha(Color.argb(Math.round(85f * ft), 0, 0, 0), appear));
-                    canvas.drawRoundRect(tmpRect, 18, 18, pFill);
+                    canvas.drawRoundRect(tmpRect, 16, 16, pFill);
                 }
 
                 tmpRect.set(344, y, 1280, y + rowH);
                 int idleRowBg = (i == 0 && availableUpdate != null) ? Color.argb(155, 22, 54, 44) : Color.argb(135, 22, 28, 42);
                 pFill.setColor(MotionKit.scaleAlpha(
                     MotionKit.lerpColor(idleRowBg, Color.argb(235, 34, 112, 242), ft), appear));
-                canvas.drawRoundRect(tmpRect, 18, 18, pFill);
-                if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 18, ft * appear);
+                canvas.drawRoundRect(tmpRect, 16, 16, pFill);
+                if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 16, ft * appear);
 
-                setText(20, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, appear), Paint.Align.LEFT);
-                canvas.drawText(rows[i][0], 374, y + 36, tp);
+                setText(19, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, appear), Paint.Align.LEFT);
+                canvas.drawText(rows[i][0], 374, y + 32, tp);
                 int subC = MotionKit.lerpColor(Color.argb(165, 185, 202, 226), Color.argb(232, 238, 248, 255), ft);
-                setText(14, Typeface.NORMAL, MotionKit.scaleAlpha(subC, appear), Paint.Align.LEFT);
-                canvas.drawText(rows[i][2], 374, y + 64, tp);
+                setText(13.5f, Typeface.NORMAL, MotionKit.scaleAlpha(subC, appear), Paint.Align.LEFT);
+                canvas.drawText(rows[i][2], 374, y + 58, tp);
 
                 int idleValC = (i == 0 && availableUpdate != null) ? Color.rgb(92, 236, 156) : Color.rgb(112, 184, 255);
                 int valC = MotionKit.lerpColor(idleValC, Color.WHITE, ft);
                 setText(16, Typeface.BOLD, MotionKit.scaleAlpha(valC, appear), Paint.Align.RIGHT);
-                canvas.drawText(ellipsize(rows[i][1], 440), 1248, y + 46, tp);
+                canvas.drawText(ellipsize(rows[i][1], 440), 1248, y + 43, tp);
                 canvas.restore();
             }
         }
@@ -3702,7 +3750,7 @@ final class CodaTvView extends View {
 
     private void drawNowPlayingFullscreen(Canvas canvas, float dt, boolean playing) {
         drawFluidBackground(canvas, true);
-        drawBottomAmbientParticles(canvas, true);
+        drawBottomAmbientParticles(canvas);
 
         Models.Track cur = activeDisplayTrack();
         Models.ResolvedStream stream = audio.currentStream();
@@ -4749,6 +4797,92 @@ final class CodaTvView extends View {
         canvas.restoreToCount(layer);
     }
 
+    private void drawParticleSettingsModal(Canvas canvas, float mT) {
+        float eased = MotionKit.easeOutCubic(mT);
+        pFill.setShader(null);
+        pFill.setColor(MotionKit.scaleAlpha(Color.argb(188, 4, 6, 12), eased));
+        canvas.drawRect(0, 0, W, H, pFill);
+
+        int layer = mT < 0.99f ? canvas.saveLayerAlpha(460, 120, 1460, 960, Math.round(255f * eased)) : canvas.save();
+        float sc = 0.93f + 0.07f * eased;
+        float dy = 24f * (1f - eased);
+        canvas.translate(960f, 540f + dy);
+        canvas.scale(sc, sc);
+        canvas.translate(-960f, -540f);
+
+        tmpRect.set(480, 140, 1440, 940);
+        pFill.setColor(Color.rgb(15, 20, 32));
+        canvas.drawRoundRect(tmpRect, 30, 30, pFill);
+        pStroke.setColor(Color.argb(90, 140, 198, 255));
+        pStroke.setStrokeWidth(2.2f);
+        canvas.drawRoundRect(tmpRect, 30, 30, pStroke);
+
+        setText(30, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+        canvas.drawText("播放页底部星尘粒子设置（实时预览）", 528, 204, tp);
+        setText(15, Typeface.NORMAL, Color.argb(180, 188, 208, 236), Paint.Align.LEFT);
+        canvas.drawText("纯原生 Canvas 60fps 实时物理演算 · 仅在全屏沉浸播放页显示，暂停时缓缓沉落消失", 528, 236, tp);
+
+        String[] densityOpts = {"轻柔 (90 颗)", "适中 (150 颗 · 默认)", "繁星 (220 颗)"};
+        String[] mistOpts = {"关闭 (0%)", "微雾 (30%)", "柔和 (50% · 默认)", "明亮 (80%)"};
+        String[] speedOpts = {"舒缓 (0.7x)", "标准 (1.0x · 默认)", "灵动 (1.4x)"};
+
+        String[][] items = {
+            {"底部粒子开关", client.isBottomParticlesEnabled() ? "已开启" : "已关闭"},
+            {"颗粒数量密度", densityOpts[client.getParticleDensityLevel()]},
+            {"底部白雾亮度", mistOpts[client.getParticleMistLevel()]},
+            {"粒子飘升速度", speedOpts[client.getParticleSpeedLevel()]}
+        };
+
+        for (int i = 0; i < 4; i++) {
+            float ry = 264f + i * 94f;
+            boolean foc = (particleSettingsIdx == i);
+            String k = "ps_row:" + i;
+            float ft = focusTracker.get(k, foc);
+            float ps = itemPressScale(k, frameNowMs);
+
+            canvas.save();
+            canvas.translate(960f, ry + 39f - 2f * ft);
+            float rsc = (1f + 0.014f * ft) * ps;
+            canvas.scale(rsc, rsc);
+            canvas.translate(-960f, -(ry + 39f));
+
+            tmpRect2.set(528, ry, 1392, ry + 78);
+            pFill.setColor(MotionKit.lerpColor(Color.argb(135, 24, 31, 48), Color.rgb(36, 118, 248), ft));
+            canvas.drawRoundRect(tmpRect2, 18, 18, pFill);
+            if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect2, 18, ft);
+
+            setText(21, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+            canvas.drawText(items[i][0], 560, ry + 47, tp);
+            setText(19, Typeface.BOLD, MotionKit.lerpColor(Color.rgb(122, 200, 255), Color.WHITE, ft), Paint.Align.RIGHT);
+            canvas.drawText("‹  " + items[i][1] + "  ›", 1360, ry + 47, tp);
+            canvas.restore();
+        }
+
+        // Live Real-Time Particle Preview Window inside modal (y = 656..864)!
+        tmpRect2.set(528, 656, 1392, 864);
+        pFill.setColor(Color.rgb(8, 11, 18));
+        canvas.drawRoundRect(tmpRect2, 20, 20, pFill);
+        pStroke.setColor(Color.argb(56, 255, 255, 255));
+        pStroke.setStrokeWidth(1.5f);
+        canvas.drawRoundRect(tmpRect2, 20, 20, pStroke);
+
+        orbitLensPath.reset();
+        orbitLensPath.addRoundRect(tmpRect2, 20, 20, Path.Direction.CW);
+        canvas.save();
+        canvas.clipPath(orbitLensPath);
+        canvas.translate(528f, 864f - H * 0.45f);
+        canvas.scale(864f / W, 0.45f);
+        drawBottomAmbientParticles(canvas);
+        canvas.restore();
+
+        setText(14, Typeface.BOLD, Color.argb(165, 210, 224, 246), Paint.Align.LEFT);
+        canvas.drawText("实时效果预览", 550, 686, tp);
+
+        setText(16, Typeface.NORMAL, Color.argb(170, 184, 202, 230), Paint.Align.CENTER);
+        canvas.drawText("↑ ↓ 选参数  ·  ← → / OK 实时调整  ·  返回键保存并关闭", 960, 906, tp);
+        canvas.restoreToCount(layer);
+    }
+
     private void drawToast(Canvas canvas, long now) {
         // Nimble toast ("提示轻快"): 220ms back-pop in, 260ms soft fade out
         float inT = MotionKit.clamp01((now - toastStartMs) / 220f);
@@ -4916,6 +5050,32 @@ final class CodaTvView extends View {
                 int idx = clampInt(queueDrawerIdx, 0, currentQueue.size() - 1);
                 closeModalSmooth();
                 host.onPlayTrack(currentQueue, idx);
+                return true;
+            }
+            return true;
+        }
+        if (modal == ModalType.PARTICLE_SETTINGS) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && particleSettingsIdx > 0) {
+                particleSettingsIdx--;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && particleSettingsIdx < 3) {
+                particleSettingsIdx++;
+                return true;
+            }
+            int dir = 0;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) dir = -1;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || isConfirm(keyCode)) dir = 1;
+            if (dir != 0) {
+                if (particleSettingsIdx == 0) {
+                    client.setBottomParticlesEnabled(!client.isBottomParticlesEnabled());
+                } else if (particleSettingsIdx == 1) {
+                    client.setParticleDensityLevel((client.getParticleDensityLevel() + dir + 3) % 3);
+                } else if (particleSettingsIdx == 2) {
+                    client.setParticleMistLevel((client.getParticleMistLevel() + dir + 4) % 4);
+                } else {
+                    client.setParticleSpeedLevel((client.getParticleSpeedLevel() + dir + 3) % 3);
+                }
                 return true;
             }
             return true;
@@ -5802,7 +5962,7 @@ final class CodaTvView extends View {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            if (settingsIdx < 7) settingsIdx++;
+            if (settingsIdx < 8) settingsIdx++;
             else focusZone = FocusZone.MINI_BAR;
             return true;
         }
@@ -5810,12 +5970,13 @@ final class CodaTvView extends View {
             switch (settingsIdx) {
                 case 0: host.onCheckForUpdates(true); break;
                 case 1: host.onCycleStartupPage(); break;
-                case 2: host.onCycleSourceMode(); break;
-                case 3: host.onCycleQuality(); break;
-                case 4: host.onToggleAmll(); break;
-                case 5: host.onRequestCustomSourceInput(); break;
-                case 6: host.onPickLocalAudio(); break;
-                case 7: host.onRequestLoginChannel(activeLoginChannel); break;
+                case 2: openParticleSettingsModal(); break;
+                case 3: host.onCycleSourceMode(); break;
+                case 4: host.onCycleQuality(); break;
+                case 5: host.onToggleAmll(); break;
+                case 6: host.onRequestCustomSourceInput(); break;
+                case 7: host.onPickLocalAudio(); break;
+                case 8: host.onRequestLoginChannel(activeLoginChannel); break;
             }
             return true;
         }
@@ -5941,6 +6102,20 @@ final class CodaTvView extends View {
             } else {
                 host.onCancelLoginPolling();
                 closeModalSmooth();
+            }
+            invalidate();
+            return true;
+        }
+        if (modal == ModalType.PARTICLE_SETTINGS) {
+            if (lx < 480 || lx > 1440 || ly < 140 || ly > 940) {
+                closeModalSmooth();
+            } else if (ly >= 264 && ly <= 630) {
+                int idx = clampInt((int) ((ly - 264f) / 94f), 0, 3);
+                particleSettingsIdx = idx;
+                if (idx == 0) client.setBottomParticlesEnabled(!client.isBottomParticlesEnabled());
+                else if (idx == 1) client.setParticleDensityLevel((client.getParticleDensityLevel() + 1) % 3);
+                else if (idx == 2) client.setParticleMistLevel((client.getParticleMistLevel() + 1) % 4);
+                else client.setParticleSpeedLevel((client.getParticleSpeedLevel() + 1) % 3);
             }
             invalidate();
             return true;

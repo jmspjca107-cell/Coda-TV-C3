@@ -1,9 +1,9 @@
 {
-  "versionCode": 20001,
-  "versionName": "2.0.1",
-  "tag": "v2.0.1",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.0.1/Coda-TV-C3-2.0.1.apk",
-  "sha256": "162bd272f3540f2a1821467a5a1f47b97121ed61c49f22e2b706c090c6380827",
+  "versionCode": 20002,
+  "versionName": "2.0.2",
+  "tag": "v2.0.2",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.0.2/Coda-TV-C3-2.0.2.apk",
+  "sha256": "b1b198959bbb3157fc4d12cda59bbb3cc8f80a77569f13b19f4c859770d47b13",
   "sizeBytes": 5704830,
-  "notes": "1. 新增底部白色星尘粒子氛围动效：播放音乐时，细腻白色微光粒子随底部柔雾缓缓升起并循环飘散；暂停时平滑反转速度缓缓落下并淡出消失（主界面与全屏沉浸播放页均生效）"
+  "notes": "1. 优化播放页底部白色星尘粒子：默认密度提升至 150 颗（最高 220 颗），单颗更细微精致，底部白雾默认亮度柔和降低 50%\n2. 底部粒子改为仅在全屏沉浸播放页显示，主界面保持清爽无干扰\n3. 新增「播放页底部粒子」设置弹窗（带实时预览窗），支持随时调整开关 / 密度 / 底雾亮度 / 飘升速度"
 }

@@ -83,6 +83,10 @@ final class MultiPlatformClient {
     private static final String KEY_KUWO_NICK = "kuwo_nick";
     private static final String KEY_CUSTOM_API_SLOTS = "custom_api_slots_v1";
     private static final String KEY_CUSTOM_API_ACTIVE = "custom_api_active_slot";
+    private static final String KEY_PARTICLE_ENABLED = "particle_enabled";
+    private static final String KEY_PARTICLE_DENSITY = "particle_density"; // 0=90, 1=150(default), 2=220
+    private static final String KEY_PARTICLE_MIST = "particle_mist";       // 0=0%, 1=30%, 2=50%(default), 3=80%
+    private static final String KEY_PARTICLE_SPEED = "particle_speed";     // 0=0.7x, 1=1.0x(default), 2=1.4x
     private static final String KUGOU_WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
     private static final String KEY_SOURCE_MODE = "source_mode";
     private static final String KEY_STARTUP_PAGE = "startup_page";
@@ -288,6 +292,45 @@ final class MultiPlatformClient {
 
     void setAmllEnabled(boolean enabled) {
         prefs.edit().putBoolean(KEY_AMLL_ENABLED, enabled).apply();
+    }
+
+    boolean isBottomParticlesEnabled() {
+        return prefs.getBoolean(KEY_PARTICLE_ENABLED, true);
+    }
+
+    void setBottomParticlesEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_PARTICLE_ENABLED, enabled).apply();
+    }
+
+    int getParticleDensityLevel() {
+        return Math.max(0, Math.min(2, prefs.getInt(KEY_PARTICLE_DENSITY, 1)));
+    }
+
+    void setParticleDensityLevel(int level) {
+        prefs.edit().putInt(KEY_PARTICLE_DENSITY, Math.max(0, Math.min(2, level))).apply();
+    }
+
+    int getParticleMistLevel() {
+        return Math.max(0, Math.min(3, prefs.getInt(KEY_PARTICLE_MIST, 2)));
+    }
+
+    void setParticleMistLevel(int level) {
+        prefs.edit().putInt(KEY_PARTICLE_MIST, Math.max(0, Math.min(3, level))).apply();
+    }
+
+    int getParticleSpeedLevel() {
+        return Math.max(0, Math.min(2, prefs.getInt(KEY_PARTICLE_SPEED, 1)));
+    }
+
+    void setParticleSpeedLevel(int level) {
+        prefs.edit().putInt(KEY_PARTICLE_SPEED, Math.max(0, Math.min(2, level))).apply();
+    }
+
+    String getParticleSummaryText() {
+        if (!isBottomParticlesEnabled()) return "已关闭";
+        String[] dLabels = {"轻柔", "适中", "繁星"};
+        String[] mLabels = {"无雾", "30%雾", "50%雾", "80%雾"};
+        return dLabels[getParticleDensityLevel()] + " · " + mLabels[getParticleMistLevel()];
     }
 
     String getCustomSourceUrl() {
