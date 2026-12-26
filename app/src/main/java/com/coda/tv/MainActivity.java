@@ -1095,13 +1095,17 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     public void onEditCustomSourceSlot(int slotIdx) {
         int safe = Math.max(0, Math.min(3, slotIdx));
         String existing = client.getCustomSourceSlots()[safe];
+        String prefill = existing.startsWith("builtin://") ? "" : existing;
         showTextInputDialog(
-            "配置播放源 API 槽位 " + (safe + 1),
-            "例如 https://your-api.example/song?name={name}&artist={artist}",
-            existing,
+            "配置播放源槽位 " + (safe + 1) + "（留空恢复内置歌源）",
+            "可输入自建 API 模板如 https://api.example/song?name={name}&artist={artist}，留空恢复默认内置引擎",
+            prefill,
             url -> {
                 client.setCustomSourceSlotUrl(safe, url);
-                tvView.showToast(url.isEmpty() ? ("已清空槽位 " + (safe + 1)) : ("已保存并启用槽位 " + (safe + 1)));
+                String latest = client.getCustomSourceSlots()[safe];
+                tvView.showToast(url.trim().isEmpty()
+                    ? ("已恢复内置歌源：" + MultiPlatformClient.getCustomSourceSlotTitle(safe, latest))
+                    : ("已保存并启用自定义槽位 " + (safe + 1)));
                 tvView.invalidate();
             }
         );
@@ -1364,14 +1368,15 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
                 }
                 if (info.versionCode > curCode) {
                     latestUpdateInfo = info;
+                    String expectedName = "Coda-TV-C3-" + info.versionName.replaceAll("[^0-9A-Za-z._-]", "_") + ".apk";
                     boolean alreadyReady = downloadedUpdateApk != null
                         && downloadedUpdateApk.exists()
-                        && downloadedUpdateApk.getName().contains(info.versionName);
+                        && expectedName.equals(downloadedUpdateApk.getName());
                     tvView.setUpdateProgress(false, alreadyReady ? downloadedUpdateApk.length() : 0L,
                         info.sizeBytes, 0L, alreadyReady ? "安装包已就绪" : "", alreadyReady);
                     tvView.setUpdateAvailable(info, userInitiated);
                     if (!userInitiated) {
-                        tvView.showToast("发现新版本 v" + info.versionName + "，前往「音源与设置」一键更新");
+                        tvView.showToast("发现最新版本 v" + info.versionName + "，前往「音源与设置」一键更新");
                     }
                 } else {
                     latestUpdateInfo = null;
@@ -1390,8 +1395,9 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             onCheckForUpdates(true);
             return;
         }
+        String expectedName = "Coda-TV-C3-" + latestUpdateInfo.versionName.replaceAll("[^0-9A-Za-z._-]", "_") + ".apk";
         if (downloadedUpdateApk != null && downloadedUpdateApk.exists()
-            && downloadedUpdateApk.getName().contains(latestUpdateInfo.versionName)) {
+            && expectedName.equals(downloadedUpdateApk.getName())) {
             triggerApkInstall(downloadedUpdateApk);
             return;
         }

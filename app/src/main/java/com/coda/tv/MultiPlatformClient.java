@@ -361,13 +361,20 @@ final class MultiPlatformClient {
         return (sec / 60) + " 分钟无操作自动进入";
     }
 
+    private static final String[] BUILTIN_API_SLOTS = new String[]{
+        "builtin://bilibili",
+        "builtin://kuwo",
+        "builtin://netease",
+        "builtin://qq"
+    };
+
     String getCustomSourceUrl() {
         int active = getActiveCustomSourceSlot();
         String[] slots = getCustomSourceSlots();
         if (active >= 0 && active < slots.length && !slots[active].isEmpty()) {
             return slots[active];
         }
-        return prefs.getString(KEY_CUSTOM_SOURCE_URL, "").trim();
+        return BUILTIN_API_SLOTS[0];
     }
 
     void setCustomSourceUrl(String url) {
@@ -390,19 +397,25 @@ final class MultiPlatformClient {
     }
 
     String[] getCustomSourceSlots() {
-        String[] out = new String[]{"", "", "", ""};
+        String[] out = new String[]{
+            BUILTIN_API_SLOTS[0],
+            BUILTIN_API_SLOTS[1],
+            BUILTIN_API_SLOTS[2],
+            BUILTIN_API_SLOTS[3]
+        };
         String raw = prefs.getString(KEY_CUSTOM_API_SLOTS, "");
         if (raw != null && raw.startsWith("[")) {
             try {
                 JSONArray arr = new JSONArray(raw);
                 for (int i = 0; i < Math.min(4, arr.length()); i++) {
-                    out[i] = arr.optString(i, "").trim();
+                    String s = arr.optString(i, "").trim();
+                    if (!s.isEmpty()) out[i] = s;
                 }
             } catch (Exception ignored) {
             }
         }
         String legacy = prefs.getString(KEY_CUSTOM_SOURCE_URL, "").trim();
-        if (out[0].isEmpty() && !legacy.isEmpty()) {
+        if (!legacy.isEmpty() && !legacy.startsWith("builtin://") && out[0].startsWith("builtin://")) {
             out[0] = legacy;
         }
         return out;
@@ -411,6 +424,8 @@ final class MultiPlatformClient {
     void setCustomSourceSlotUrl(int idx, String url) {
         int safe = Math.max(0, Math.min(3, idx));
         String clean = url == null ? "" : url.trim();
+        // Clearing a slot restores its ready-to-use built-in audio resolver preset!
+        if (clean.isEmpty()) clean = BUILTIN_API_SLOTS[safe];
         String[] slots = getCustomSourceSlots();
         slots[safe] = clean;
         JSONArray arr = new JSONArray();
@@ -422,33 +437,103 @@ final class MultiPlatformClient {
             .apply();
     }
 
+    static String getCustomSourceSlotTitle(int idx, String value) {
+        if ("builtin://bilibili".equals(value)) return "内置歌源 1 · B站高音质原唱引擎";
+        if ("builtin://kuwo".equals(value)) return "内置歌源 2 · 酷我全网曲库引擎";
+        if ("builtin://netease".equals(value)) return "内置歌源 3 · 网易云高品音频引擎";
+        if ("builtin://qq".equals(value)) return "内置歌源 4 · QQ 音乐高品音频引擎";
+        return "自定义 API 槽位 " + (idx + 1);
+    }
+
+    static String getCustomSourceSlotDesc(String value) {
+        if ("builtin://bilibili".equals(value)) return "内置直连 · 时长精准校验原唱 HQ M4A（按 OK 可替换为自建 HTTP API）";
+        if ("builtin://kuwo".equals(value)) return "内置直连 · 严格原唱匹配完整 MP3 / FLAC 音频流（按 OK 可自定义）";
+        if ("builtin://netease".equals(value)) return "内置直连 · 网易云官方 320K / 无损解析引擎（按 OK 可自定义）";
+        if ("builtin://qq".equals(value)) return "内置直连 · QQ 音乐官方高品/无损解析引擎（按 OK 可自定义）";
+        return value == null ? "" : value;
+    }
+
+    String getCustomSourceSummary() {
+        int active = getActiveCustomSourceSlot();
+        String[] slots = getCustomSourceSlots();
+        String cur = slots[active];
+        if ("builtin://bilibili".equals(cur)) return "内置 4 源就绪 · 当前：B站高音质原唱";
+        if ("builtin://kuwo".equals(cur)) return "内置 4 源就绪 · 当前：酷我全网曲库";
+        if ("builtin://netease".equals(cur)) return "内置 4 源就绪 · 当前：网易云高品";
+        if ("builtin://qq".equals(cur)) return "内置 4 源就绪 · 当前：QQ 音乐高品";
+        return "槽位 " + (active + 1) + " · " + cur;
+    }
+
     void testCustomSourceUrl(String templateUrl, Callback<String> cb) {
         run(cb, () -> {
             String tpl = templateUrl == null ? "" : templateUrl.trim();
             if (tpl.isEmpty()) throw new IOException("当前槽位未配置 API 地址");
+            long t0 = System.currentTimeMillis();
+            if (tpl.startsWith("builtin://")) {
+                Models.Track probeTrack = new Models.Track(
+                    "netease:186016", Models.Platform.NETEASE, "186016",
+                    "晴天", "周杰伦", "叶惠美", "", 269000L, 0, "", null
+                );
+                Models.ResolvedStream stream = resolveSingleSlot(tpl, probeTrack);
+                if (stream == null && ("builtin://netease".equals(tpl) || "builtin://qq".equals(tpl))) {
+                    // Fallback public free track probe when user hasn't signed into VIP yet
+                    Models.Track freeProbe = new Models.Track(
+                        "netease:1330348068", Models.Platform.NETEASE, "1330348068",
+                        "起风了", "买辣椒也用券", "起风了", "", 325000L, 0, "", null
+                    );
+                    stream = resolveSingleSlot(tpl, freeProbe);
+                }
+                long ms = Math.max(1L, System.currentTimeMillis() - t0);
+                if (stream != null && !stream.url.isEmpty()) {
+                    return "连通成功 (" + ms + "ms) · " + stream.sourceLabel + " " + stream.qualityLabel + " 可用";
+                }
+                if ("builtin://qq".equals(tpl) && !isQqLoggedIn()) {
+                    return "引擎就绪 (" + ms + "ms) · 扫码登录 QQ 音乐后解锁高品音质";
+                }
+                if ("builtin://netease".equals(tpl) && !neteaseCookie().contains("MUSIC_U=")) {
+                    return "引擎就绪 (" + ms + "ms) · 扫码登录网易云后解锁会员高品音质";
+                }
+                return "引擎已响应 (" + ms + "ms) · 当前网络暂未返回试测音轨";
+            }
+
             String url = tpl
                 .replace("{name}", URLEncoder.encode("晴天", "UTF-8"))
                 .replace("{artist}", URLEncoder.encode("周杰伦", "UTF-8"))
                 .replace("{id}", "186016")
-                .replace("{source}", "netease");
-            long t0 = System.currentTimeMillis();
+                .replace("{source}", "netease")
+                .replace("{quality}", URLEncoder.encode(getPreferredQuality().id, "UTF-8"));
             String body = getText(url, null).trim();
             long ms = Math.max(1L, System.currentTimeMillis() - t0);
-            String resolved = "";
-            if (body.startsWith("http://") || body.startsWith("https://")) {
-                resolved = body;
-            } else if (body.startsWith("{")) {
-                JSONObject json = new JSONObject(body);
-                resolved = optCleanString(json, "url");
-                if (resolved.isEmpty() && json.optJSONObject("data") != null) {
-                    resolved = optCleanString(json.optJSONObject("data"), "url");
-                }
-            }
+            String resolved = extractAudioUrlFromResponse(body);
             if (resolved.startsWith("http")) {
                 return "连通成功 (" + ms + "ms) · 已返回有效音频链接";
             }
             return "接口已响应 (" + ms + "ms)，但未解析到 http 音频链接";
         });
+    }
+
+    private String extractAudioUrlFromResponse(String body) {
+        if (body == null || body.isEmpty()) return "";
+        if (body.startsWith("http://") || body.startsWith("https://")) return body;
+        if (body.startsWith("{")) {
+            try {
+                JSONObject json = new JSONObject(body);
+                String u = optCleanString(json, "url");
+                if (u.startsWith("http")) return u;
+                JSONObject dataObj = json.optJSONObject("data");
+                if (dataObj != null) {
+                    u = optCleanString(dataObj, "url");
+                    if (u.startsWith("http")) return u;
+                }
+                JSONArray dataArr = json.optJSONArray("data");
+                if (dataArr != null && dataArr.length() > 0 && dataArr.optJSONObject(0) != null) {
+                    u = optCleanString(dataArr.optJSONObject(0), "url");
+                    if (u.startsWith("http")) return u;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return "";
     }
 
     // ---- KuGou & KuWo Account Storage ----
@@ -2613,8 +2698,31 @@ final class MultiPlatformClient {
     }
 
     private Models.ResolvedStream tryCustomSourceForTrack(Models.Track track) {
-        String template = getCustomSourceUrl();
-        if (template.isEmpty()) return null;
+        String[] slots = getCustomSourceSlots();
+        int active = getActiveCustomSourceSlot();
+        // Try the active slot first, then gracefully cascade through the remaining configured slots!
+        for (int offset = 0; offset < slots.length; offset++) {
+            String tpl = slots[(active + offset) % slots.length];
+            if (tpl == null || tpl.isEmpty()) continue;
+            // In non-CUSTOM_FIRST fallback mode, only run the active slot here (remaining native fallbacks run next)
+            if (offset > 0 && getSourceMode() != Models.SourceMode.CUSTOM_FIRST && tpl.startsWith("builtin://")) {
+                continue;
+            }
+            Models.ResolvedStream hit = resolveSingleSlot(tpl, track);
+            if (hit != null && !hit.isTrial) return hit;
+        }
+        return null;
+    }
+
+    private Models.ResolvedStream resolveSingleSlot(String template, Models.Track track) {
+        if (template == null || template.isEmpty() || track == null) return null;
+        if ("builtin://bilibili".equals(template)) return tryBilibiliForTrack(track);
+        if ("builtin://kuwo".equals(template)) return tryKuwoForTrack(track);
+        if ("builtin://netease".equals(template)) {
+            Models.ResolvedStream ncm = tryNeteaseForTrack(track, false);
+            return (ncm != null && !ncm.isTrial) ? ncm : null;
+        }
+        if ("builtin://qq".equals(template)) return tryQqOfficialForTrack(track);
         try {
             String url;
             if (template.contains("{name}") || template.contains("{id}")) {
@@ -2633,16 +2741,10 @@ final class MultiPlatformClient {
                     + "&source=" + URLEncoder.encode(track.platform.id, "UTF-8");
             }
             String body = getText(url, null).trim();
-            String resolved = "";
+            String resolved = extractAudioUrlFromResponse(body);
             String qLabel = "自定义";
-            if (body.startsWith("http://") || body.startsWith("https://")) {
-                resolved = body;
-            } else if (body.startsWith("{")) {
+            if (body.startsWith("{")) {
                 JSONObject json = new JSONObject(body);
-                resolved = optCleanString(json, "url");
-                if (resolved.isEmpty() && json.optJSONObject("data") != null) {
-                    resolved = optCleanString(json.optJSONObject("data"), "url");
-                }
                 qLabel = json.optString("quality", json.optString("br", "自定义"));
             }
             if (!resolved.startsWith("http")) return null;

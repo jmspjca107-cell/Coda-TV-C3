@@ -17,7 +17,12 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -42,8 +47,10 @@ final class AppUpdater {
         "https://raw.githubusercontent.com/" + REPO + "/main/updates/latest.json"
     };
 
-    private static final String GITHUB_API_LATEST =
-        "https://api.github.com/repos/" + REPO + "/releases/latest";
+    private static final String[] RELEASES_LIST_URLS = new String[]{
+        "https://api.github.com/repos/" + REPO + "/releases?per_page=15",
+        "https://gh-proxy.com/https://api.github.com/repos/" + REPO + "/releases?per_page=15"
+    };
 
     private static final String[][] DOWNLOAD_MIRRORS = new String[][]{
         {"国内加速节点 1", "https://gh-proxy.com/"},
@@ -120,53 +127,139 @@ final class AppUpdater {
         return "1.8.0";
     }
 
+    /**
+     * Queries ALL manifest mirrors AND GitHub Releases list concurrently, and ALWAYS selects the
+     * strictly highest versionCode across every non-draft release and mirror so stale CDN caches
+     * or multiple back-to-back releases never cause an older version to be picked!
+     */
     UpdateInfo checkLatestUpdate() {
-        String ts = String.valueOf(System.currentTimeMillis() / 60_000L);
-        for (int i = 0; i < MANIFEST_URLS.length; i++) {
-            String url = MANIFEST_URLS[i] + "?t=" + ts;
-            try {
-                Request req = new Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "CodaTV-Updater/1.8")
-                    .header("Cache-Control", "no-cache")
-                    .build();
-                try (Response resp = metaHttp.newCall(req).execute()) {
-                    if (!resp.isSuccessful() || resp.body() == null) continue;
-                    String body = resp.body().string();
-                    if (body == null || !body.trim().startsWith("{")) continue;
-                    JSONObject obj = new JSONObject(body);
-                    int vc = obj.optInt("versionCode", 0);
-                    String vn = obj.optString("versionName", "");
-                    String apkUrl = obj.optString("apkUrl", "");
-                    if (vc > 0 && !apkUrl.isEmpty()) {
-                        return new UpdateInfo(
-                            vc,
-                            vn.isEmpty() ? formatCodeToName(vc) : vn,
-                            obj.optString("tag", "v" + vn),
-                            apkUrl,
-                            obj.optString("sha256", ""),
-                            obj.optLong("sizeBytes", 0L),
-                            obj.optString("notes", "性能优化与体验提升"),
-                            i < 3 ? ("国内镜像 " + (i + 1)) : "GitHub 直连"
-                        );
+        final String ts = String.valueOf(System.currentTimeMillis());
+        final List<UpdateInfo> candidates = new ArrayList<>();
+        final int taskCount = MANIFEST_URLS.length + RELEASES_LIST_URLS.length;
+        final CountDownLatch latch = new CountDownLatch(taskCount);
+        final ExecutorService pool = Executors.newFixedThreadPool(taskCount);
+
+        for (int idx = 0; idx < MANIFEST_URLS.length; idx++) {
+            final int i = idx;
+            pool.execute(() -> {
+                try {
+                    UpdateInfo info = fetchManifestCandidate(MANIFEST_URLS[i] + "?t=" + ts,
+                        i < 3 ? ("国内镜像 " + (i + 1)) : "GitHub 直连");
+                    if (info != null) {
+                        synchronized (candidates) {
+                            candidates.add(info);
+                        }
                     }
+                } finally {
+                    latch.countDown();
                 }
-            } catch (Exception ignored) {
-            }
+            });
         }
 
-        // Ultimate fallback: direct GitHub Releases API
+        for (int idx = 0; idx < RELEASES_LIST_URLS.length; idx++) {
+            final int i = idx;
+            pool.execute(() -> {
+                try {
+                    UpdateInfo info = fetchHighestFromReleasesList(RELEASES_LIST_URLS[i],
+                        i == 0 ? "GitHub Releases" : "Releases 国内镜像");
+                    if (info != null) {
+                        synchronized (candidates) {
+                            candidates.add(info);
+                        }
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            });
+        }
+
+        try {
+            latch.await(7, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } finally {
+            pool.shutdownNow();
+        }
+
+        UpdateInfo best = null;
+        synchronized (candidates) {
+            for (UpdateInfo c : candidates) {
+                if (c == null || c.versionCode <= 0 || c.apkUrl.isEmpty()) continue;
+                if (best == null || c.versionCode > best.versionCode) {
+                    best = c;
+                } else if (c.versionCode == best.versionCode) {
+                    // Merge verified SHA-256 & richer release notes when same max version is found on multiple sources
+                    String mergedSha = !best.sha256.isEmpty() ? best.sha256 : c.sha256;
+                    long mergedSize = best.sizeBytes > 0 ? best.sizeBytes : c.sizeBytes;
+                    String mergedNotes = best.releaseNotes.length() >= c.releaseNotes.length() ? best.releaseNotes : c.releaseNotes;
+                    String mergedSource = !c.sha256.isEmpty() ? c.sourceLabel : best.sourceLabel;
+                    best = new UpdateInfo(
+                        best.versionCode, best.versionName, best.tag,
+                        best.apkUrl, mergedSha, mergedSize, mergedNotes, mergedSource
+                    );
+                }
+            }
+        }
+        return best;
+    }
+
+    private UpdateInfo fetchManifestCandidate(String url, String sourceLabel) {
         try {
             Request req = new Request.Builder()
-                .url(GITHUB_API_LATEST)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "CodaTV-Updater/1.8")
+                .url(url)
+                .header("User-Agent", "LsleonTV-Updater/2.0")
+                .header("Cache-Control", "no-cache, no-store")
+                .header("Pragma", "no-cache")
                 .build();
             try (Response resp = metaHttp.newCall(req).execute()) {
-                if (resp.isSuccessful() && resp.body() != null) {
-                    JSONObject obj = new JSONObject(resp.body().string());
+                if (!resp.isSuccessful() || resp.body() == null) return null;
+                String body = resp.body().string();
+                if (body == null || !body.trim().startsWith("{")) return null;
+                JSONObject obj = new JSONObject(body);
+                int vc = obj.optInt("versionCode", 0);
+                String vn = obj.optString("versionName", "");
+                String apkUrl = obj.optString("apkUrl", "");
+                if (vc <= 0 && !vn.isEmpty()) vc = parseTagToVersionCode(vn);
+                if (vc > 0 && !apkUrl.isEmpty()) {
+                    return new UpdateInfo(
+                        vc,
+                        vn.isEmpty() ? formatCodeToName(vc) : vn,
+                        obj.optString("tag", "v" + (vn.isEmpty() ? formatCodeToName(vc) : vn)),
+                        apkUrl,
+                        obj.optString("sha256", ""),
+                        obj.optLong("sizeBytes", 0L),
+                        obj.optString("notes", "性能优化与体验提升"),
+                        sourceLabel
+                    );
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private UpdateInfo fetchHighestFromReleasesList(String url, String sourceLabel) {
+        try {
+            Request req = new Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "LsleonTV-Updater/2.0")
+                .header("Cache-Control", "no-cache")
+                .build();
+            try (Response resp = metaHttp.newCall(req).execute()) {
+                if (!resp.isSuccessful() || resp.body() == null) return null;
+                String body = resp.body().string();
+                if (body == null || !body.trim().startsWith("[")) return null;
+                JSONArray arr = new JSONArray(body);
+                UpdateInfo highest = null;
+                for (int r = 0; r < arr.length(); r++) {
+                    JSONObject obj = arr.optJSONObject(r);
+                    if (obj == null || obj.optBoolean("draft", false)) continue;
                     String tag = obj.optString("tag_name", "");
                     int vc = parseTagToVersionCode(tag);
+                    if (vc <= 0) continue;
+                    if (highest != null && vc <= highest.versionCode) continue;
+
                     String apkUrl = "";
                     long sizeBytes = 0L;
                     JSONArray assets = obj.optJSONArray("assets");
@@ -182,9 +275,9 @@ final class AppUpdater {
                             }
                         }
                     }
-                    if (vc > 0 && !apkUrl.isEmpty()) {
+                    if (!apkUrl.isEmpty()) {
                         String cleanVer = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
-                        return new UpdateInfo(
+                        highest = new UpdateInfo(
                             vc,
                             cleanVer,
                             tag,
@@ -192,10 +285,11 @@ final class AppUpdater {
                             "",
                             sizeBytes,
                             obj.optString("body", "包含新功能与稳定性修复"),
-                            "GitHub Releases"
+                            sourceLabel
                         );
                     }
                 }
+                return highest;
             }
         } catch (Exception ignored) {
         }

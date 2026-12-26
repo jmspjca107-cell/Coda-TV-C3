@@ -254,6 +254,7 @@ final class CodaTvView extends View {
 
     private long pageEnterMs = 0L;
     private long detailEnterMs = 0L;
+    private long npEnterStartMs = 0L;
     private long npRightSwitchMs = 0L;
     private long modalEnterMs = 0L;
     private long toastStartMs = 0L;
@@ -1059,10 +1060,12 @@ final class CodaTvView extends View {
             focusZone = FocusZone.NOW_PLAYING_CONTROLS;
             npControlFocus = 2;
             long now = SystemClock.uptimeMillis();
+            npEnterStartMs = splashDone ? now : 0L;
             npRightSwitchMs = now;
-            npCommentsMotion.triggerCascade(now, commentsScroll);
-            npQueueMotion.triggerCascade(now, queueScroll);
+            npCommentsMotion.triggerCascade(now + 240L, commentsScroll);
+            npQueueMotion.triggerCascade(now + 240L, queueScroll);
         } else {
+            npEnterStartMs = 0L;
             focusZone = FocusZone.CONTENT;
         }
         invalidate();
@@ -1248,7 +1251,8 @@ final class CodaTvView extends View {
         if (now - pressStartMs < 240L) active = true;
         if (now - pageEnterMs < 950L) active = true;
         if (now - detailEnterMs < 950L) active = true;
-        if (now - npRightSwitchMs < 460L) active = true;
+        if (nowPlayingFullscreen && npEnterStartMs > 0L && now - npEnterStartMs < 980L) active = true;
+        if (now - npRightSwitchMs < 560L) active = true;
         if (now - modalEnterMs < 650L) active = true;
 
         return active;
@@ -3284,9 +3288,7 @@ final class CodaTvView extends View {
         setText(16, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(165, 196, 212, 238), hdrT), Paint.Align.LEFT);
         canvas.drawText("听屿 lsleon v" + appVersionText + " · 大眼橙 C3 专属原生音乐客户端（支持应用内一键在线更新）", 344, 108 + 12f * (1f - hdrT), tp);
 
-        String customDisplay = client.getCustomSourceUrl().isEmpty()
-            ? "点击进入 4 槽位播放源 API 管理"
-            : ("槽位 " + (client.getActiveCustomSourceSlot() + 1) + " · " + ellipsize(client.getCustomSourceUrl(), 360));
+        String customDisplay = ellipsize(client.getCustomSourceSummary(), 400);
         String accSummary = "网易:" + (neteaseLoggedIn ? "✓" : "-")
             + " · QQ:" + (qqLoggedIn ? "✓" : "-")
             + " · 汽水:" + (qishuiLoggedIn ? "✓" : "-")
@@ -3970,23 +3972,35 @@ final class CodaTvView extends View {
     }
 
     private void drawNowPlayingFullscreen(Canvas canvas, float dt, boolean playing, float npT) {
-        boolean settling = npT < 0.992f;
-        float bgFollow = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.34f) / 0.66f)) : 1f;
+        boolean entering = nowPlayingFullscreen && npEnterStartMs > 0L && (frameNowMs - npEnterStartMs) < 980L;
+        boolean closing = !nowPlayingFullscreen && npT < 0.992f;
+
+        float bgFollow;
+        if (entering) {
+            bgFollow = sectionStagger(npEnterStartMs, 95, 380);
+        } else if (closing) {
+            bgFollow = MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.34f) / 0.66f));
+        } else {
+            bgFollow = 1f;
+        }
         drawFluidBackground(canvas, true, bgFollow);
         drawBottomAmbientParticles(canvas);
 
         Models.Track cur = activeDisplayTrack();
         Models.ResolvedStream stream = audio.currentStream();
 
-        // Staggered motion windows ("03 错峰：封面先动 -> 标题 -> 音浪进度条 -> 控制键波浪 -> 右侧歌词")
-        float hdrT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.36f) / 0.36f)) : 1f;
-        float titleT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.42f) / 0.36f)) : 1f;
-        float barT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.48f) / 0.38f)) : 1f;
-        float pillT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.58f) / 0.38f)) : 1f;
-        float rightT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.54f) / 0.44f)) : 1f;
+        // Distinct choreographed ENTER stagger (rhythmic ~780ms cascade) vs crisp EXIT reverse (exact npT)
+        float hdrT = entering ? sectionStagger(npEnterStartMs, 135, 250)
+            : (closing ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.36f) / 0.36f)) : 1f);
+        float titleT = entering ? sectionStagger(npEnterStartMs, 180, 260)
+            : (closing ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.42f) / 0.36f)) : 1f);
+        float barT = entering ? sectionStagger(npEnterStartMs, 235, 270)
+            : (closing ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.48f) / 0.38f)) : 1f);
+        float rightT = entering ? sectionStagger(npEnterStartMs, 260, 290)
+            : (closing ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.54f) / 0.44f)) : 1f);
 
         if (hdrT > 0.015f) {
-            float hdrDy = -14f * (1f - hdrT);
+            float hdrDy = -16f * (1f - hdrT);
             setText(16, Typeface.BOLD, Color.argb(Math.round(175f * hdrT), 255, 255, 255), Paint.Align.LEFT);
             canvas.drawText("听屿 lsleon  ·  沉浸播放", 112, 54f + hdrDy, tp);
             String rightHint = (currentLyrics.sourceLabel.isEmpty() ? "" : currentLyrics.sourceLabel + "  ·  ")
@@ -3997,7 +4011,7 @@ final class CodaTvView extends View {
 
         // Song Title & Artist gliding softly up below cover
         if (titleT > 0.015f) {
-            float tDy = 24f * (1f - titleT);
+            float tDy = 28f * (1f - titleT);
             setText(34, Typeface.BOLD, Color.argb(Math.round(255f * titleT), 255, 255, 255), Paint.Align.LEFT);
             canvas.drawText(cur == null ? "未在播放" : ellipsize(cur.name, 590), 112, 610f + tDy, tp);
             setText(21, Typeface.NORMAL, Color.argb(Math.round(200f * titleT), 230, 238, 252), Paint.Align.LEFT);
@@ -4008,7 +4022,7 @@ final class CodaTvView extends View {
         long pos = audio.position();
         long dur = audio.duration();
         if (barT > 0.015f) {
-            float bDy = 28f * (1f - barT);
+            float bDy = 32f * (1f - barT);
             float frac = touchScrubbingNp ? touchScrubFrac : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f);
             long displayPos = touchScrubbingNp ? Math.round(dur * frac) : pos;
             float pLeft = 112f;
@@ -4037,14 +4051,14 @@ final class CodaTvView extends View {
             canvas.drawText(qBadge, tmpRect.centerX(), tmpRect.centerY() + 5, tp);
         }
 
-        // Transport Controls with subtle staggered left-to-right ripple wave
+        // Transport Controls with crisp left-to-right staggered ripple wave
         String modeIcon = playMode == Models.PlayMode.SINGLE ? "↻1" : (playMode == Models.PlayMode.SHUFFLE ? "⇄" : "↻");
         float[] tx = {144, 248, 366, 484, 588};
         float ty = 828;
         for (int i = 0; i < 5; i++) {
-            float btnT = settling
-                ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - (0.50f + i * 0.025f)) / 0.34f))
-                : 1f;
+            float btnT = entering
+                ? sectionStagger(npEnterStartMs, 285 + i * 40, 255)
+                : (closing ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - (0.50f + i * 0.025f)) / 0.34f)) : 1f);
             if (btnT <= 0.015f) continue;
 
             boolean focused = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == i;
@@ -4052,8 +4066,8 @@ final class CodaTvView extends View {
             float ft = focusTracker.get(nKey, focused);
             float ps = itemPressScale(nKey, frameNowMs);
             float r = (i == 2) ? 44f : 32f;
-            float bDy = 26f * (1f - btnT);
-            float enterSc = 0.88f + 0.12f * btnT;
+            float bDy = 30f * (1f - btnT);
+            float enterSc = 0.85f + 0.15f * btnT;
 
             canvas.save();
             canvas.translate(tx[i], ty + bDy - 3.5f * ft);
@@ -4087,95 +4101,94 @@ final class CodaTvView extends View {
             canvas.restore();
         }
 
-        // Bottom Left 3-Pill Action Row (视图切换 | 音源换源 | 锁屏氛围)
+        // Bottom Left 3-Pill Action Row with per-pill staggered lift (视图切换 | 音源换源 | 锁屏氛围)
         String[] panelNames = {"歌词", "氛围", "热评", "队列"};
-        if (pillT > 0.015f) {
-            float pDy = 24f * (1f - pillT);
-
-            // Pill 1 (npc:5): 视图：歌词/氛围/热评/队列 (x = 112..298)
-            boolean pFocus = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 5;
-            float pFt = focusTracker.get("npc:5", pFocus);
-            float pPs = itemPressScale("npc:5", frameNowMs);
+        float pillCloseT = closing ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.58f) / 0.38f)) : 1f;
+        float[] pillCenters = {205f, 406f, 607f};
+        float[] pillLefts = {112f, 313f, 514f};
+        int[] pillCtrlIds = {5, 6, 8};
+        String[] pillLabels = {"视图：" + panelNames[npRightPanel], "音源 / 换源", "锁屏氛围"};
+        for (int p = 0; p < 3; p++) {
+            float pT = entering ? sectionStagger(npEnterStartMs, 355 + p * 48, 250) : pillCloseT;
+            if (pT <= 0.015f) continue;
+            float pDy = 26f * (1f - pT);
+            int cid = pillCtrlIds[p];
+            boolean pFocus = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == cid;
+            String pKey = "npc:" + cid;
+            float pFt = focusTracker.get(pKey, pFocus);
+            float pPs = itemPressScale(pKey, frameNowMs);
             canvas.save();
-            canvas.translate(205f, 947f + pDy - 3f * pFt);
+            canvas.translate(pillCenters[p], 947f + pDy - 3f * pFt);
             canvas.scale((1f + 0.035f * pFt) * pPs, (1f + 0.035f * pFt) * pPs);
-            canvas.translate(-205f, -947f);
-            tmpRect.set(112, 918, 298, 976);
-            pFill.setColor(MotionKit.scaleAlpha(MotionKit.lerpColor(Color.argb(46, 255, 255, 255), Color.WHITE, pFt), pillT));
+            canvas.translate(-pillCenters[p], -947f);
+            tmpRect.set(pillLefts[p], 918, pillLefts[p] + 186f, 976);
+            pFill.setColor(MotionKit.scaleAlpha(MotionKit.lerpColor(Color.argb(46, 255, 255, 255), Color.WHITE, pFt), pT));
             canvas.drawRoundRect(tmpRect, 29, 29, pFill);
-            if (pFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 29, pFt * pillT);
-            setText(18, Typeface.BOLD, MotionKit.scaleAlpha(MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 22, 36), pFt), pillT), Paint.Align.CENTER);
-            canvas.drawText("视图：" + panelNames[npRightPanel], tmpRect.centerX(), tmpRect.centerY() + 6.5f, tp);
-            canvas.restore();
-
-            // Pill 2 (npc:6): 音源 / 换源 (x = 313..499)
-            boolean sFocus = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 6;
-            float sFt = focusTracker.get("npc:6", sFocus);
-            float sPs = itemPressScale("npc:6", frameNowMs);
-            canvas.save();
-            canvas.translate(406f, 947f + pDy - 3f * sFt);
-            canvas.scale((1f + 0.035f * sFt) * sPs, (1f + 0.035f * sFt) * sPs);
-            canvas.translate(-406f, -947f);
-            tmpRect.set(313, 918, 499, 976);
-            pFill.setColor(MotionKit.scaleAlpha(MotionKit.lerpColor(Color.argb(46, 255, 255, 255), Color.WHITE, sFt), pillT));
-            canvas.drawRoundRect(tmpRect, 29, 29, pFill);
-            if (sFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 29, sFt * pillT);
-            setText(18, Typeface.BOLD, MotionKit.scaleAlpha(MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 22, 36), sFt), pillT), Paint.Align.CENTER);
-            canvas.drawText("音源 / 换源", tmpRect.centerX(), tmpRect.centerY() + 6.5f, tp);
-            canvas.restore();
-
-            // Pill 3 (npc:8): 锁屏氛围 (OLED burn-in-safe minimalist clock & lyrics mode, x = 514..700)
-            boolean lFocus = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 8;
-            float lFt = focusTracker.get("npc:8", lFocus);
-            float lPs = itemPressScale("npc:8", frameNowMs);
-            canvas.save();
-            canvas.translate(607f, 947f + pDy - 3f * lFt);
-            canvas.scale((1f + 0.035f * lFt) * lPs, (1f + 0.035f * lFt) * lPs);
-            canvas.translate(-607f, -947f);
-            tmpRect.set(514, 918, 700, 976);
-            pFill.setColor(MotionKit.scaleAlpha(MotionKit.lerpColor(Color.argb(46, 255, 255, 255), Color.WHITE, lFt), pillT));
-            canvas.drawRoundRect(tmpRect, 29, 29, pFill);
-            if (lFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 29, lFt * pillT);
-            setText(18, Typeface.BOLD, MotionKit.scaleAlpha(MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 22, 36), lFt), pillT), Paint.Align.CENTER);
-            canvas.drawText("锁屏氛围", tmpRect.centerX(), tmpRect.centerY() + 6.5f, tp);
+            if (pFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 29, pFt * pT);
+            setText(18, Typeface.BOLD, MotionKit.scaleAlpha(MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 22, 36), pFt), pT), Paint.Align.CENTER);
+            canvas.drawText(pillLabels[p], tmpRect.centerX(), tmpRect.centerY() + 6.5f, tp);
             canvas.restore();
         }
 
-        // Right Column (4-Tab Pills + Lyrics / Atmosphere / Comments / Queue) gliding horizontally from right
+        // Right Column: 4-Tab Pills cascading in one-by-one + Per-Line Cascading Lyrics Waterfall!
         float tabW = 112f;
         float tabX = 812f;
         npRightTabPill.setTarget(812f + npRightPanel * (tabW + 12f), tabW, 1f);
-        if (rightT > 0.015f) {
-            float rDx = 44f * (1f - rightT);
-            canvas.save();
-            canvas.translate(rDx, 0f);
+        if (entering || rightT > 0.015f) {
+            float activeTabT = entering ? sectionStagger(npEnterStartMs, 260 + npRightPanel * 42, 250) : rightT;
+            float closeDx = closing ? 44f * (1f - rightT) : 0f;
+
+            // 1) Inactive tab pill backdrops stagger individually from right
             for (int i = 0; i < panelNames.length; i++) {
-                float txPill = tabX + i * (tabW + 12f);
+                float tProg = entering ? sectionStagger(npEnterStartMs, 260 + i * 42, 250) : rightT;
+                if (tProg <= 0.015f) continue;
+                float txPill = tabX + i * (tabW + 12f) + (entering ? 34f * (1f - tProg) : closeDx);
                 tmpRect.set(txPill, 88, txPill + tabW, 130);
-                pFill.setColor(Color.argb(Math.round(38f * rightT), 255, 255, 255));
+                pFill.setColor(Color.argb(Math.round(38f * tProg), 255, 255, 255));
                 canvas.drawRoundRect(tmpRect, 21, 21, pFill);
             }
-            drawElasticHorizontalPill(canvas, npRightTabPill, 88, 130, 21, Color.argb(Math.round(238f * rightT), 255, 255, 255), false, "np_tab");
+            // 2) Active elastic white tab indicator glides in smoothly with its tab
+            if (activeTabT > 0.015f) {
+                canvas.save();
+                canvas.translate(entering ? 34f * (1f - activeTabT) : closeDx, 0f);
+                drawElasticHorizontalPill(canvas, npRightTabPill, 88, 130, 21, Color.argb(Math.round(238f * activeTabT), 255, 255, 255), false, "np_tab");
+                canvas.restore();
+            }
+            // 3) Tab pill labels stagger cleanly on top
             for (int i = 0; i < panelNames.length; i++) {
-                float txPill = tabX + i * (tabW + 12f);
+                float tProg = entering ? sectionStagger(npEnterStartMs, 260 + i * 42, 250) : rightT;
+                if (tProg <= 0.015f) continue;
+                float txPill = tabX + i * (tabW + 12f) + (entering ? 34f * (1f - tProg) : closeDx);
                 boolean active = (npRightPanel == i);
                 int tc = active ? Color.rgb(16, 22, 36) : Color.argb(210, 232, 240, 255);
-                setText(17, Typeface.BOLD, MotionKit.scaleAlpha(tc, rightT), Paint.Align.CENTER);
+                setText(17, Typeface.BOLD, MotionKit.scaleAlpha(tc, tProg), Paint.Align.CENTER);
                 canvas.drawText(panelNames[i], txPill + tabW * 0.5f, 115f, tp);
             }
-            canvas.restore();
 
-            float rpT = sectionStagger(npRightSwitchMs, 0, 260);
+            float rpT = sectionStagger(npRightSwitchMs, 0, 280);
+            long lyricCascadeStart = entering ? npEnterStartMs : 0L;
+            float colAlpha = entering ? 1f : rightT;
             canvas.save();
             canvas.clipRect(780, 144, 1848, 1026);
-            float totalDx = rDx + (rpT < 0.99f ? 22f * (1f - rpT) : 0f);
-            if (totalDx > 0.3f) {
-                canvas.translate(totalDx, 0f);
+            if (npRightPanel == 0) {
+                // Karaoke lyrics handle their OWN per-line horizontal+vertical staggered waterfall!
+                if (!entering && closeDx > 0.3f) canvas.translate(closeDx, 0f);
+                else if (!entering && rpT < 0.99f) canvas.translate(22f * (1f - rpT), 0f);
+                drawKaraokeLyricsColumn(canvas, dt, pos, colAlpha, lyricCascadeStart);
+            } else if (npRightPanel == 1) {
+                float atmT = entering ? sectionStagger(npEnterStartMs, 310, 320) : rightT;
+                if (atmT > 0.015f) {
+                    float totalDx = (entering ? 48f * (1f - atmT) : closeDx) + (!entering && rpT < 0.99f ? 22f * (1f - rpT) : 0f);
+                    if (totalDx > 0.3f) canvas.translate(totalDx, 0f);
+                    drawAtmosphereColumn(canvas, dt, playing, pos, atmT);
+                }
+            } else if (npRightPanel == 2) {
+                if (closeDx > 0.3f) canvas.translate(closeDx, 0f);
+                drawCommentsColumn(canvas, colAlpha);
+            } else {
+                if (closeDx > 0.3f) canvas.translate(closeDx, 0f);
+                drawQueueColumn(canvas, colAlpha);
             }
-            if (npRightPanel == 0) drawKaraokeLyricsColumn(canvas, dt, pos, rightT);
-            else if (npRightPanel == 1) drawAtmosphereColumn(canvas, dt, playing, pos, rightT);
-            else if (npRightPanel == 2) drawCommentsColumn(canvas, rightT);
-            else drawQueueColumn(canvas, rightT);
             canvas.restore();
         }
 
@@ -4184,7 +4197,7 @@ final class CodaTvView extends View {
         float artLeft = 112f + (464f - artSize) * 0.5f;
         float artTop = 104f + (464f - artSize) * 0.5f;
         float coverT;
-        if (!settling) {
+        if (npT >= 0.992f) {
             coverT = 1f;
         } else {
             float rawCover = MotionKit.clamp01(npT / 0.82f);
@@ -4388,11 +4401,14 @@ final class CodaTvView extends View {
         canvas.restore();
     }
 
-    private void drawKaraokeLyricsColumn(Canvas canvas, float dt, long posMs, float panelAlpha) {
+    private void drawKaraokeLyricsColumn(Canvas canvas, float dt, long posMs, float panelAlpha, long cascadeStartMs) {
         List<Models.LyricLine> lines = currentLyrics.lines;
         if (lines.isEmpty()) {
-            setText(30, Typeface.BOLD, Color.argb(Math.round(175f * panelAlpha), 255, 255, 255), Paint.Align.LEFT);
-            canvas.drawText(currentLyrics.sourceLabel.isEmpty() ? "纯音乐 / 暂无歌词" : currentLyrics.sourceLabel, 820, 520, tp);
+            float emptyT = cascadeStartMs > 0L ? sectionStagger(cascadeStartMs, 320, 300) : 1f;
+            float a = panelAlpha * emptyT;
+            if (a <= 0.015f) return;
+            setText(30, Typeface.BOLD, Color.argb(Math.round(175f * a), 255, 255, 255), Paint.Align.LEFT);
+            canvas.drawText(currentLyrics.sourceLabel.isEmpty() ? "纯音乐 / 暂无歌词" : currentLyrics.sourceLabel, 820f + 42f * (1f - emptyT), 520f + 16f * (1f - emptyT), tp);
             return;
         }
 
@@ -4417,10 +4433,20 @@ final class CodaTvView extends View {
 
         float baseX = 824f;
         float maxW = 980f;
+        int visSlot = 0;
 
         for (int i = 0; i < lines.size(); i++) {
             float y = 196f + yOffsets[i] - lyricScrollY;
             if (y + heights[i] < 130f || y > 1050f) continue;
+
+            // Per-line staggered waterfall entrance ("右侧歌词逐行错峰入场", zero FBO!)
+            float lineT = cascadeStartMs > 0L ? sectionStagger(cascadeStartMs, 310 + visSlot * 52, 320) : 1f;
+            visSlot++;
+            float lineAlpha = panelAlpha * lineT;
+            if (lineAlpha <= 0.015f) continue;
+
+            float lineX = baseX + (cascadeStartMs > 0L ? 46f * (1f - lineT) : 0f);
+            float lineY = y + (cascadeStartMs > 0L ? 18f * (1f - lineT) : 0f);
 
             Models.LyricLine line = lines.get(i);
             boolean isActive = (i == activeIdx);
@@ -4428,20 +4454,20 @@ final class CodaTvView extends View {
             int dist = Math.abs(i - focusIdx);
 
             if (isRemoteFocused) {
-                tmpRect.set(baseX - 24, y - 42, baseX + maxW + 10, y + (line.translation.isEmpty() ? 22 : 56));
-                pFill.setColor(Color.argb(Math.round(46f * panelAlpha), 255, 255, 255));
+                tmpRect.set(lineX - 24, lineY - 42, lineX + maxW + 10, lineY + (line.translation.isEmpty() ? 22 : 56));
+                pFill.setColor(Color.argb(Math.round(46f * lineAlpha), 255, 255, 255));
                 canvas.drawRoundRect(tmpRect, 18, 18, pFill);
             }
 
             if (isActive) {
-                drawActiveKaraokeLine(canvas, line, posMs, baseX, y, maxW, panelAlpha);
+                drawActiveKaraokeLine(canvas, line, posMs, lineX, lineY, maxW, lineAlpha);
             } else {
-                int alpha = Math.round((dist == 1 ? 112 : (dist == 2 ? 74 : (dist == 3 ? 46 : 26))) * panelAlpha);
+                int alpha = Math.round((dist == 1 ? 112 : (dist == 2 ? 74 : (dist == 3 ? 46 : 26))) * lineAlpha);
                 setText(35, Typeface.BOLD, Color.argb(alpha, 255, 255, 255), Paint.Align.LEFT);
-                canvas.drawText(ellipsize(line.text, maxW), baseX, y, tp);
+                canvas.drawText(ellipsize(line.text, maxW), lineX, lineY, tp);
                 if (!line.translation.isEmpty()) {
-                    setText(22, Typeface.NORMAL, Color.argb(Math.round(Math.max(18, (dist == 1 ? 98 : 54)) * panelAlpha), 232, 240, 255), Paint.Align.LEFT);
-                    canvas.drawText(ellipsize(line.translation, maxW), baseX, y + 36, tp);
+                    setText(22, Typeface.NORMAL, Color.argb(Math.round(Math.max(18, (dist == 1 ? 98 : 54)) * lineAlpha), 232, 240, 255), Paint.Align.LEFT);
+                    canvas.drawText(ellipsize(line.translation, maxW), lineX, lineY + 36, tp);
                 }
             }
         }
@@ -5228,9 +5254,9 @@ final class CodaTvView extends View {
         canvas.drawRoundRect(tmpRect, 30, 30, pStroke);
 
         setText(30, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
-        canvas.drawText("播放源 API 管理（4 槽位自由切换）", 528, 224, tp);
+        canvas.drawText("播放源 API 管理（内置 4 源 · 支持自定义）", 528, 224, tp);
         setText(15, Typeface.NORMAL, Color.argb(185, 188, 208, 236), Paint.Align.LEFT);
-        canvas.drawText("支持自建播放源模板：{name} {artist} {id} {source} · 也可通过手机伴侣网页扫码粘贴", 528, 258, tp);
+        canvas.drawText("已内置 4 组直连音源自动级联容灾 · 任意槽位按 OK 均可替换为自建 HTTP API（留空恢复内置）", 528, 258, tp);
 
         String[] slots = client.getCustomSourceSlots();
         int activeSlot = client.getActiveCustomSourceSlot();
@@ -5254,16 +5280,16 @@ final class CodaTvView extends View {
             canvas.drawRoundRect(tmpRect2, 18, 18, pFill);
             if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect2, 18, ft);
 
-            String title = "播放源槽位 " + (i + 1) + (isActive ? "   [当前启用]" : "");
+            String title = MultiPlatformClient.getCustomSourceSlotTitle(i, slots[i]) + (isActive ? "   [当前优先]" : "");
             setText(20, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
             canvas.drawText(title, 558, ry + 40, tp);
 
-            String urlPreview = slots[i].isEmpty() ? "未配置（按 OK 输入自定义播放源 API 地址）" : ellipsize(slots[i], 680f);
-            setText(15, Typeface.NORMAL, MotionKit.lerpColor(Color.argb(175, 192, 210, 236), Color.argb(240, 240, 248, 255), ft), Paint.Align.LEFT);
+            String urlPreview = ellipsize(MultiPlatformClient.getCustomSourceSlotDesc(slots[i]), 650f);
+            setText(14.5f, Typeface.NORMAL, MotionKit.lerpColor(Color.argb(180, 192, 210, 236), Color.argb(242, 240, 248, 255), ft), Paint.Align.LEFT);
             canvas.drawText(urlPreview, 558, ry + 72, tp);
 
             setText(14, Typeface.BOLD, MotionKit.lerpColor(Color.rgb(118, 198, 255), Color.WHITE, ft), Paint.Align.RIGHT);
-            canvas.drawText(slots[i].isEmpty() ? "OK 配置" : "OK 编辑 · → 测速", 1364, ry + 54, tp);
+            canvas.drawText("← 启用 · OK 编辑 · → 测速", 1364, ry + 54, tp);
             canvas.restore();
         }
 
