@@ -87,6 +87,7 @@ final class MultiPlatformClient {
     private static final String KEY_PARTICLE_DENSITY = "particle_density"; // 0=90, 1=150(default), 2=220
     private static final String KEY_PARTICLE_MIST = "particle_mist";       // 0=0%, 1=30%, 2=50%(default), 3=80%
     private static final String KEY_PARTICLE_SPEED = "particle_speed";     // 0=0.7x, 1=1.0x(default), 2=1.4x
+    private static final String KEY_AUTO_LOCK_SEC = "auto_lock_idle_sec"; // 0=off, 30, 60, 120(default), 300
     private static final String KUGOU_WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
     private static final String KEY_SOURCE_MODE = "source_mode";
     private static final String KEY_STARTUP_PAGE = "startup_page";
@@ -331,6 +332,33 @@ final class MultiPlatformClient {
         String[] dLabels = {"轻柔", "适中", "繁星"};
         String[] mLabels = {"无雾", "30%雾", "50%雾", "80%雾"};
         return dLabels[getParticleDensityLevel()] + " · " + mLabels[getParticleMistLevel()];
+    }
+
+    int getAutoLockIdleSec() {
+        int val = prefs.getInt(KEY_AUTO_LOCK_SEC, 120);
+        if (val == 0 || val == 30 || val == 60 || val == 120 || val == 300) return val;
+        return 120;
+    }
+
+    int cycleAutoLockIdleSec() {
+        int[] opts = {0, 30, 60, 120, 300};
+        int cur = getAutoLockIdleSec();
+        int next = opts[0];
+        for (int i = 0; i < opts.length; i++) {
+            if (opts[i] == cur) {
+                next = opts[(i + 1) % opts.length];
+                break;
+            }
+        }
+        prefs.edit().putInt(KEY_AUTO_LOCK_SEC, next).apply();
+        return next;
+    }
+
+    String getAutoLockLabel() {
+        int sec = getAutoLockIdleSec();
+        if (sec <= 0) return "仅手动进入";
+        if (sec < 60) return sec + " 秒无操作自动进入";
+        return (sec / 60) + " 分钟无操作自动进入";
     }
 
     String getCustomSourceUrl() {
