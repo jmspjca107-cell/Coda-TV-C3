@@ -1,9 +1,9 @@
 {
-  "versionCode": 20000,
-  "versionName": "2.0.0",
-  "tag": "v2.0.0",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.0.0/Coda-TV-C3-2.0.0.apk",
-  "sha256": "f1e050773a35414d0803252bcb013ece14e6865a4677535c9e30cbb5120d147a",
+  "versionCode": 20001,
+  "versionName": "2.0.1",
+  "tag": "v2.0.1",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.0.1/Coda-TV-C3-2.0.1.apk",
+  "sha256": "162bd272f3540f2a1821467a5a1f47b97121ed61c49f22e2b706c090c6380827",
   "sizeBytes": 5704830,
-  "notes": "1. 五平台六通道登录中心：新增「酷狗音乐」官方原生扫码登录 +「酷我音乐」手机伴侣/遥控器 Cookie 登录\n2. 新增「播放源 API 管理」4 槽位管理器：支持配置 4 组自定义播放源 API 地址一键切换、遥控器/手机伴侣编辑及实时连通测速\n3. 手机局域网伴侣同步新增酷我 Cookie / 酷狗 Token 导入入口"
+  "notes": "1. 新增底部白色星尘粒子氛围动效：播放音乐时，细腻白色微光粒子随底部柔雾缓缓升起并循环飘散；暂停时平滑反转速度缓缓落下并淡出消失（主界面与全屏沉浸播放页均生效）"
 }

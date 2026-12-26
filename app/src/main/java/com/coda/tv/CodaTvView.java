@@ -174,6 +174,18 @@ final class CodaTvView extends View {
     private float touchScrubFrac = 0f;
     private long lastScrubActionMs = 0L;
 
+    // ---- v2.0.1 Bottom Ambient Rising/Falling White Particles ----
+    private static final int PARTICLE_COUNT = 68;
+    private final float[] pX = new float[PARTICLE_COUNT];
+    private final float[] pY = new float[PARTICLE_COUNT];
+    private final float[] pVy = new float[PARTICLE_COUNT];
+    private final float[] pBaseSpeed = new float[PARTICLE_COUNT];
+    private final float[] pRadius = new float[PARTICLE_COUNT];
+    private final float[] pPhase = new float[PARTICLE_COUNT];
+    private final float[] pMaxRise = new float[PARTICLE_COUNT];
+    private final float[] pAlphaMul = new float[PARTICLE_COUNT];
+    private float bottomParticleEnergy = 0f;
+
     // ---- v1.8 OTA In-App Update State ----
     private String appVersionText = "1.8.0";
     private AppUpdater.UpdateInfo availableUpdate;
@@ -387,6 +399,103 @@ final class CodaTvView extends View {
         coverFlowSpring.snap(0f);
         npOpenSpring.snap(0f);
         modalOpenSpring.snap(0f);
+        initBottomParticles();
+    }
+
+    private void initBottomParticles() {
+        for (int i = 0; i < PARTICLE_COUNT; i++) {
+            float h1 = ((i * 73 + 19) % 100) / 100f;
+            float h2 = ((i * 41 + 37) % 100) / 100f;
+            float h3 = ((i * 29 + 53) % 100) / 100f;
+            pX[i] = (i + 0.5f) * (W / PARTICLE_COUNT) + (h1 - 0.5f) * 24f;
+            pBaseSpeed[i] = 22f + h2 * 44f;
+            pRadius[i] = 1.25f + h3 * 2.15f;
+            pPhase[i] = h1 * 6.28318f + i * 0.43f;
+            pMaxRise[i] = 220f + h2 * 220f;
+            pAlphaMul[i] = 0.48f + h3 * 0.52f;
+            pY[i] = H + 12f + h1 * 180f;
+            pVy[i] = 0f;
+        }
+    }
+
+    private boolean stepBottomParticles(float dt, boolean playing) {
+        float targetEnergy = playing ? 1f : 0f;
+        float rate = playing ? 2.2f : 1.15f;
+        bottomParticleEnergy += (targetEnergy - bottomParticleEnergy) * Math.min(1f, dt * rate);
+        if (!playing && bottomParticleEnergy < 0.006f) {
+            bottomParticleEnergy = 0f;
+            return false;
+        }
+        for (int i = 0; i < PARTICLE_COUNT; i++) {
+            if (playing) {
+                float targetVy = -pBaseSpeed[i];
+                pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 3.8f);
+                pY[i] += pVy[i] * dt;
+                pX[i] += (float) Math.sin(fluidPhase * 1.6f + pPhase[i]) * 11f * dt;
+                if (pX[i] < 0f) pX[i] += W;
+                else if (pX[i] > W) pX[i] -= W;
+                if (pY[i] < H - pMaxRise[i]) {
+                    pY[i] = H + 4f + (i % 7) * 4f;
+                    pX[i] = (pX[i] + 293f) % W;
+                }
+            } else {
+                // Smoothly reverse direction and sink gently down toward the bottom edge
+                float targetVy = 28f + pBaseSpeed[i] * 0.78f;
+                pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 2.6f);
+                pY[i] += pVy[i] * dt;
+                if (pY[i] > H + 28f) {
+                    pY[i] = H + 28f;
+                    pVy[i] = 0f;
+                }
+            }
+        }
+        return playing || bottomParticleEnergy > 0.006f;
+    }
+
+    private void drawBottomAmbientParticles(Canvas canvas, boolean fullscreenMode) {
+        float energy = MotionKit.clamp01(bottomParticleEnergy);
+        if (energy <= 0.008f) return;
+
+        float mistH = fullscreenMode ? 220f : 165f;
+        float mistMul = fullscreenMode ? 1.0f : 0.78f;
+
+        // 1. Soft Milky-White Bottom Horizon Mist Glow (echoing reference video!)
+        pFill.setAlpha(255);
+        pFill.setShader(new LinearGradient(
+            0f, H - mistH, 0f, H,
+            new int[]{
+                Color.TRANSPARENT,
+                Color.argb(Math.round(28f * energy * mistMul), 238, 244, 255),
+                Color.argb(Math.round(82f * energy * mistMul), 255, 255, 255)
+            },
+            new float[]{0f, 0.58f, 1f},
+            Shader.TileMode.CLAMP
+        ));
+        canvas.drawRect(0f, H - mistH, W, H, pFill);
+        pFill.setShader(null);
+
+        // 2. Delicate Luminous Rising / Falling White Micro-Particles
+        for (int i = 0; i < PARTICLE_COUNT; i++) {
+            float y = pY[i];
+            float maxR = fullscreenMode ? pMaxRise[i] : (pMaxRise[i] * 0.72f);
+            if (y > H + 4f || y < H - maxR) continue;
+            float hFrac = MotionKit.clamp01((H - y) / Math.max(1f, maxR));
+            // Smooth fade-in near bottom edge, soft stardust dissolve upward
+            float envIn = MotionKit.clamp01(hFrac / 0.12f);
+            float envOut = (float) Math.pow(1f - hFrac, 1.55);
+            float twinkle = 0.72f + 0.28f * (float) Math.sin(fluidPhase * 4.2f + pPhase[i]);
+            float a = energy * mistMul * pAlphaMul[i] * envIn * envOut * twinkle;
+            if (a <= 0.015f) continue;
+
+            float x = pX[i];
+            float r = pRadius[i];
+            // Soft white glow halo
+            pFill.setColor(Color.argb(Math.round(58f * a), 240, 246, 255));
+            canvas.drawCircle(x, y, r * 2.5f, pFill);
+            // Crisp luminous white core
+            pFill.setColor(Color.argb(Math.round(235f * a), 255, 255, 255));
+            canvas.drawCircle(x, y, r, pFill);
+        }
     }
 
     // ---- State Updaters ----
@@ -963,7 +1072,8 @@ final class CodaTvView extends View {
         if (npQueueMotion.step(dt, now)) active = true;
         if (npCommentsMotion.step(dt, now)) active = true;
 
-        // Active cascade/press timers
+        // Active cascade/press timers & bottom ambient particles
+        if (stepBottomParticles(dt, audio.isPlaying())) active = true;
         if (now - pressStartMs < 240L) active = true;
         if (now - pageEnterMs < 950L) active = true;
         if (now - detailEnterMs < 950L) active = true;
@@ -1376,6 +1486,7 @@ final class CodaTvView extends View {
 
     private void drawBrowseShell(Canvas canvas, boolean playing) {
         drawFluidBackground(canvas, false);
+        drawBottomAmbientParticles(canvas, false);
 
         canvas.save();
         canvas.clipRect(326f, 16, 1898, 948);
@@ -3591,6 +3702,7 @@ final class CodaTvView extends View {
 
     private void drawNowPlayingFullscreen(Canvas canvas, float dt, boolean playing) {
         drawFluidBackground(canvas, true);
+        drawBottomAmbientParticles(canvas, true);
 
         Models.Track cur = activeDisplayTrack();
         Models.ResolvedStream stream = audio.currentStream();
