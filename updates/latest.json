@@ -1,9 +1,9 @@
 {
-  "versionCode": 10902,
-  "versionName": "1.9.2",
-  "tag": "v1.9.2",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.2/Coda-TV-C3-1.9.2.apk",
-  "sha256": "5cd8cc339632234b80c3c22f359d9aeb750cbcc8700af6971580bf7f5768b3c4",
-  "sizeBytes": 5725310,
-  "notes": "1. 重做大眼橙 TV 桌面横幅图标（tv_banner.png）：去掉右侧文字，改为原图同款雾蓝灰纯净渐变满底 + 大号暖白浮雕孤屿图标居中"
+  "versionCode": 10903,
+  "versionName": "1.9.3",
+  "tag": "v1.9.3",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.3/Coda-TV-C3-1.9.3.apk",
+  "sha256": "dd78e7d4832f52dd2a528793e5722b315fe099751d72b5d84b04fe383ef786f1",
+  "sizeBytes": 5696638,
+  "notes": "1. 重绘无缝满铺暖白浮雕桌面横幅与图标：彻底消除“框中框”割裂感，暖白象牙底铺满整张 16:9 卡片，中央高清矢量重绘唱片浮雕圆环、缺口内环与孤屿水线"
 }
