@@ -990,19 +990,41 @@ final class CodaTvView extends View {
         final float cy = 495f;
 
         if (elapsed <= SPLASH_HOLD_MS) {
-            // Serene deep twilight-ocean backdrop
+            // Premium Flowing Aurora-Ocean Gradient Backdrop (smoothly drifting & breathing!)
+            float phase = elapsed / 1000f;
             pFill.setAlpha(255);
             pFill.setShader(new LinearGradient(
                 0, 0, W, H,
-                Color.rgb(9, 13, 22), Color.rgb(15, 22, 34), Shader.TileMode.CLAMP
+                new int[]{Color.rgb(6, 11, 26), Color.rgb(11, 20, 44), Color.rgb(15, 14, 38)},
+                new float[]{0f, 0.52f, 1f},
+                Shader.TileMode.CLAMP
             ));
             canvas.drawRect(0, 0, W, H, pFill);
             pFill.setShader(null);
 
+            // 3 Flowing Luminous Gradient Orbs drifting smoothly across the canvas
             float gatherT = MotionKit.clamp01(elapsed / (float) SPLASH_INWARD_MS);
-            float ambientR = 520f - 160f * MotionKit.easeOutCubic(gatherT);
+            float breath = 0.94f + 0.08f * (float) Math.sin(phase * 2.4f);
+
+            // Orb 1: Deep ocean sapphire-cyan drifting from top-left toward center
+            float ox1 = W * (0.24f + 0.14f * (float) Math.sin(phase * 1.15f));
+            float oy1 = H * (0.28f + 0.12f * (float) Math.cos(phase * 0.95f));
+            drawGlowOrb(canvas, ox1, oy1, 740f * breath, Color.argb(122, 26, 118, 242));
+
+            // Orb 2: Iridescent twilight violet-indigo drifting from top-right
+            float ox2 = W * (0.78f - 0.13f * (float) Math.cos(phase * 1.05f));
+            float oy2 = H * (0.34f + 0.14f * (float) Math.sin(phase * 1.1f + 0.8f));
+            drawGlowOrb(canvas, ox2, oy2, 700f * breath, Color.argb(104, 108, 72, 238));
+
+            // Orb 3: Serene aurora-teal & warm horizon glow gliding beneath the island
+            float ox3 = W * (0.50f + 0.15f * (float) Math.sin(phase * 0.9f + 2.1f));
+            float oy3 = H * (0.80f - 0.10f * (float) Math.cos(phase * 1.0f));
+            drawGlowOrb(canvas, ox3, oy3, 760f * breath, Color.argb(92, 28, 168, 198));
+
+            // Subtle converging center light bloom as ripples gather
+            float ambientR = 480f - 120f * MotionKit.easeOutCubic(gatherT);
             drawGlowOrb(canvas, cx, cy, ambientR,
-                Color.argb(Math.round(44f + 38f * gatherT), 116, 168, 214));
+                Color.argb(Math.round(52f + 56f * gatherT), 118, 186, 255));
 
             // Act 1: 3 staggered concentric water ripples contracting from outside screen inward to center!
             long[] delays = {0L, 140L, 280L};
@@ -1066,13 +1088,13 @@ final class CodaTvView extends View {
                 cx, cy, outerR,
                 new int[]{
                     Color.TRANSPARENT,
-                    Color.argb(crest3, 178, 214, 240),
-                    Color.argb(trough2, 10, 16, 28),
-                    Color.argb(crest2, 216, 232, 244),
-                    Color.argb(trough1, 8, 13, 24),
-                    Color.argb(crest1, 244, 240, 230),
-                    Color.argb(rimDark, 9, 13, 22),
-                    Color.argb(Math.round(255f * veilFade), 10, 14, 23)
+                    Color.argb(crest3, 152, 206, 255),
+                    Color.argb(trough2, 12, 20, 46),
+                    Color.argb(crest2, 198, 226, 255),
+                    Color.argb(trough1, 9, 15, 36),
+                    Color.argb(crest1, 246, 242, 232),
+                    Color.argb(rimDark, 8, 13, 30),
+                    Color.argb(Math.round(255f * veilFade), 9, 16, 36)
                 },
                 new float[]{
                     innerRatio,

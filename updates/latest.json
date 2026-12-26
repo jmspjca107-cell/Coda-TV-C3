@@ -1,9 +1,9 @@
 {
-  "versionCode": 10900,
-  "versionName": "1.9.0",
-  "tag": "v1.9.0",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.0/Coda-TV-C3-1.9.0.apk",
-  "sha256": "e88bf18862fac8ba2a8cdca63cbf0e494149986c04ad07b7869ff2c85c13e716",
-  "sizeBytes": 5753982,
-  "notes": "1. 全新品牌升级：正式更名为「听屿 lsleon」，更换暖白浮雕孤屿应用图标与 TV 横幅\n2. 全新三幕呼应式开屏动画：屏幕外向内收缩的三重水波纹 → 中央孤屿轮廓有机变形渐显 → 向外散开水波纹映现主界面\n3. 保持经典固定毛玻璃弹性侧栏与全部播放/统计/OTA 功能"
+  "versionCode": 10901,
+  "versionName": "1.9.1",
+  "tag": "v1.9.1",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v1.9.1/Coda-TV-C3-1.9.1.apk",
+  "sha256": "a2d247922a7460b25d1d0e00eb9e406b8d11aee75a1fd8beec57a6c52a5749c1",
+  "sizeBytes": 5721214,
+  "notes": "1. 开屏动画升级为高级流动极光蓝紫渐变背景（3 团流光呼吸漂移，告别灰暗底色）\n2. 桌面应用图标恢复原图雾蓝灰完整纯色渐变底（无水印、无透明缺角）"
 }
