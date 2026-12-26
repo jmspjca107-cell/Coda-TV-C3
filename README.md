@@ -1,6 +1,6 @@
 # Coda TV (Coda-TV-C3)
 
-专为 **Android TV / 大眼橙 C3 投影仪** 打造的原生 1080p Canvas 音乐客户端（灵感源自 `Wow-CaiCai/Coda`），完整适配遥控器方向键操控，零原生 `.so` 依赖，流畅运行于 Android 9 及以上 TV 设备。
+专为 **Android TV ** 打造的原生 1080p Canvas 音乐客户端（灵感源自 `Wow-CaiCai/Coda`），完整适配遥控器方向键操控，零原生 `.so` 依赖，流畅运行于 Android 9 及以上 TV 设备。
 
 ## 主要特性
 
