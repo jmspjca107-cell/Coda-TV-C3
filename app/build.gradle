@@ -10,8 +10,8 @@ android {
         applicationId 'com.coda.tv'
         minSdk 26
         targetSdk 36
-        versionCode 20002
-        versionName '2.0.2-c3tv'
+        versionCode 20003
+        versionName '2.0.3-c3tv'
     }
 
     buildTypes {

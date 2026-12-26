@@ -1,9 +1,9 @@
 {
-  "versionCode": 20002,
-  "versionName": "2.0.2",
-  "tag": "v2.0.2",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.0.2/Coda-TV-C3-2.0.2.apk",
-  "sha256": "b1b198959bbb3157fc4d12cda59bbb3cc8f80a77569f13b19f4c859770d47b13",
+  "versionCode": 20003,
+  "versionName": "2.0.3",
+  "tag": "v2.0.3",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.0.3/Coda-TV-C3-2.0.3.apk",
+  "sha256": "58b7881fcf0f11c29865ffff5081c5bc7b8e58ff6218ce43876c788b976e7262",
   "sizeBytes": 5704830,
-  "notes": "1. 优化播放页底部白色星尘粒子：默认密度提升至 150 颗（最高 220 颗），单颗更细微精致，底部白雾默认亮度柔和降低 50%\n2. 底部粒子改为仅在全屏沉浸播放页显示，主界面保持清爽无干扰\n3. 新增「播放页底部粒子」设置弹窗（带实时预览窗），支持随时调整开关 / 密度 / 底雾亮度 / 飘升速度"
+  "notes": "1. 修复播放页底部粒子起播效果：音乐启动/恢复播放时粒子严格从屏幕最底边逐批升起，彻底消除半空渐显；保留暂停时平滑回落消失动效\n2. 彻底根除主界面 ↔ 播放页切换卡顿掉帧：移除全屏离屏 FBO（saveLayerAlpha）、杜绝双场景同帧重绘与整屏缩放缓存失效，同时将播放页背景 GPU 填充开销降低约 65%\n3. 升级主界面 ↔ 播放页共享元素错峰转场动效：专辑封面率先从底栏沿弧线优雅飞入主视觉位，流体光斑随后跟进，标题 / 音浪进度条 / 播放键波浪 / 右侧歌词依次错峰入场，返回时原路收合回底栏"
 }

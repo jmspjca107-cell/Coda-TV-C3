@@ -155,6 +155,12 @@ final class CodaTvView extends View {
     private final Path rippleClipPath = new Path();
     private final Path orbitLensPath = new Path();
     private final float[] tmpMotion3 = new float[3];
+    private final LinearGradient browseBgShader = new LinearGradient(
+        0, 0, W, H,
+        Color.rgb(10, 13, 21),
+        Color.rgb(13, 18, 30),
+        Shader.TileMode.CLAMP
+    );
 
     // ---- v1.9 Symmetrical Tidal Splash Engine State (Inward Ripples -> Morphing Island -> Outward Portal) ----
     private static final long SPLASH_INWARD_MS = 920L;
@@ -175,7 +181,7 @@ final class CodaTvView extends View {
     private float touchScrubFrac = 0f;
     private long lastScrubActionMs = 0L;
 
-    // ---- v2.0.2 Bottom Ambient Rising/Falling White Particles (Now Playing only, real-time 60fps physics) ----
+    // ---- v2.0.3 Bottom Ambient Rising/Falling White Particles (strict bottom-edge emergence, real-time 60fps) ----
     private static final int PARTICLE_COUNT = 220;
     private final float[] pX = new float[PARTICLE_COUNT];
     private final float[] pY = new float[PARTICLE_COUNT];
@@ -185,7 +191,9 @@ final class CodaTvView extends View {
     private final float[] pPhase = new float[PARTICLE_COUNT];
     private final float[] pMaxRise = new float[PARTICLE_COUNT];
     private final float[] pAlphaMul = new float[PARTICLE_COUNT];
-    private float bottomParticleEnergy = 0f;
+    private boolean particlesRising = false;
+    private float bottomMistAlpha = 0f;
+    private float particleFadeAlpha = 0f;
     private int particleSettingsIdx = 0;
 
     // ---- v1.8 OTA In-App Update State ----
@@ -216,7 +224,8 @@ final class CodaTvView extends View {
 
     private final MotionKit.FocusTracker focusTracker = new MotionKit.FocusTracker();
     private final MotionKit.Spring1D coverFlowSpring = new MotionKit.Spring1D(195f, 20f, 0.002f);
-    private final MotionKit.Spring1D npOpenSpring = new MotionKit.Spring1D(250f, 27f, 0.004f);
+    // Critically damped weighty sheet spring (ζ ≈ 0.98, ~390ms, zero overshoot wobble)
+    private final MotionKit.Spring1D npOpenSpring = new MotionKit.Spring1D(210f, 28.5f, 0.003f);
     private final MotionKit.Spring1D modalOpenSpring = new MotionKit.Spring1D(290f, 26f, 0.004f);
     private ModalType renderedModal = ModalType.NONE;
 
@@ -418,8 +427,24 @@ final class CodaTvView extends View {
             pPhase[i] = h1 * 6.28318f + i * 0.31f;
             pMaxRise[i] = 200f + h4 * 250f;
             pAlphaMul[i] = 0.42f + h3 * 0.58f;
-            pY[i] = H + 8f + h4 * 220f;
+            pY[i] = H + 28f;
             pVy[i] = 0f;
+        }
+    }
+
+    /**
+     * Queues ALL particles strictly below the bottom screen border (y >= H + 2) with speed-scaled
+     * staggered launch delays (0..3.6s) so every single particle physically emerges upward out of
+     * the bottom edge with ZERO mid-air fade-in!
+     */
+    private void resetParticlesBelowBottom() {
+        float speedMul = activeParticleSpeedMul();
+        for (int i = 0; i < PARTICLE_COUNT; i++) {
+            float gx = (i * 0.61803398875f + 0.13f) % 1f;
+            pX[i] = gx * W;
+            float delaySec = (((i * 37 + 13) % 100) / 100f) * 3.6f;
+            pY[i] = H + 2f + delaySec * pBaseSpeed[i] * speedMul;
+            pVy[i] = -pBaseSpeed[i] * speedMul * 0.72f;
         }
     }
 
@@ -447,62 +472,102 @@ final class CodaTvView extends View {
 
     private boolean stepBottomParticles(float dt, boolean playing) {
         boolean previewing = (modal == ModalType.PARTICLE_SETTINGS);
-        boolean visibleScene = nowPlayingFullscreen || npOpenSpring.value > 0.01f || previewing;
+        boolean npVisible = splashDone && nowPlayingFullscreen && npOpenSpring.value >= 0.40f;
+        boolean visibleScene = npVisible || previewing;
         boolean enabled = client.isBottomParticlesEnabled();
-        boolean shouldRise = enabled && (previewing || (playing && visibleScene));
+        boolean shouldRise = enabled && (previewing || (playing && npVisible));
 
-        float targetEnergy = shouldRise ? 1f : 0f;
-        float rate = shouldRise ? 2.4f : 1.25f;
-        bottomParticleEnergy += (targetEnergy - bottomParticleEnergy) * Math.min(1f, dt * rate);
-        if (!shouldRise && bottomParticleEnergy < 0.006f) {
-            bottomParticleEnergy = 0f;
+        if (!visibleScene) {
+            particlesRising = false;
+            bottomMistAlpha = 0f;
+            particleFadeAlpha = 0f;
             return false;
         }
-        if (!visibleScene && bottomParticleEnergy <= 0.006f) return false;
 
         int count = activeParticleCount();
         float speedMul = activeParticleSpeedMul();
-        for (int i = 0; i < count; i++) {
-            if (shouldRise) {
-                float targetVy = -pBaseSpeed[i] * speedMul;
-                pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 3.8f);
-                pY[i] += pVy[i] * dt;
-                pX[i] += (float) Math.sin(fluidPhase * 1.6f + pPhase[i]) * 10f * speedMul * dt;
-                if (pX[i] < 0f) pX[i] += W;
-                else if (pX[i] > W) pX[i] -= W;
-                if (pY[i] < H - pMaxRise[i]) {
-                    pY[i] = H + 3f + (i % 9) * 3.5f;
-                    pX[i] = (pX[i] + 293f) % W;
-                }
-            } else {
-                // Smoothly reverse direction and sink gently down toward the bottom edge
-                float targetVy = (28f + pBaseSpeed[i] * 0.78f) * speedMul;
-                pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 2.8f);
-                pY[i] += pVy[i] * dt;
-                if (pY[i] > H + 28f) {
-                    pY[i] = H + 28f;
-                    pVy[i] = 0f;
+
+        if (shouldRise) {
+            if (!particlesRising) {
+                particlesRising = true;
+                if (particleFadeAlpha <= 0.06f) {
+                    // Fresh start / resume after falling away: strictly launch every particle from below y = H!
+                    resetParticlesBelowBottom();
+                } else {
+                    // Quick pause -> resume while some particles are still sinking: keep visible ones smoothly
+                    // turning upward and queue already-sunk particles cleanly right below y = H.
+                    for (int i = 0; i < PARTICLE_COUNT; i++) {
+                        if (pY[i] >= H + 1f) {
+                            float delaySec = (((i * 37 + 13) % 100) / 100f) * 3.0f;
+                            pY[i] = H + 2f + delaySec * pBaseSpeed[i] * speedMul;
+                            pVy[i] = -pBaseSpeed[i] * speedMul * 0.65f;
+                        }
+                    }
                 }
             }
+            // ZERO mid-air global fade-in: particles are crisp 100% the instant they cross y = H!
+            particleFadeAlpha = 1f;
+            // Subtle bottom mist sheen blooms gently in harmony with the first rising wave
+            bottomMistAlpha += (1f - bottomMistAlpha) * Math.min(1f, dt * 1.85f);
+
+            for (int i = 0; i < count; i++) {
+                float targetVy = -pBaseSpeed[i] * speedMul;
+                pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 4.2f);
+                pY[i] += pVy[i] * dt;
+                if (pY[i] < H + 4f) {
+                    pX[i] += (float) Math.sin(fluidPhase * 1.6f + pPhase[i]) * 10f * speedMul * dt;
+                    if (pX[i] < 0f) pX[i] += W;
+                    else if (pX[i] > W) pX[i] -= W;
+                }
+                if (pY[i] < H - pMaxRise[i]) {
+                    pY[i] = H + 2f + (i % 9) * 3f;
+                    pX[i] = (pX[i] + 293f) % W;
+                }
+            }
+            return true;
+        } else {
+            // Music paused (or disabled): smoothly decelerate, reverse downward, sink to bottom & vanish!
+            particlesRising = false;
+            bottomMistAlpha += (0f - bottomMistAlpha) * Math.min(1f, dt * 1.25f);
+            particleFadeAlpha += (0f - particleFadeAlpha) * Math.min(1f, dt * 1.25f);
+
+            boolean anyAboveBottom = false;
+            for (int i = 0; i < count; i++) {
+                if (pY[i] < H + 26f) {
+                    float targetVy = (28f + pBaseSpeed[i] * 0.78f) * speedMul;
+                    pVy[i] += (targetVy - pVy[i]) * Math.min(1f, dt * 2.8f);
+                    pY[i] += pVy[i] * dt;
+                    if (pY[i] >= H + 26f) {
+                        pY[i] = H + 28f;
+                        pVy[i] = 0f;
+                    } else {
+                        anyAboveBottom = true;
+                    }
+                }
+            }
+            if ((!anyAboveBottom && bottomMistAlpha < 0.008f) || particleFadeAlpha < 0.008f) {
+                bottomMistAlpha = 0f;
+                particleFadeAlpha = 0f;
+                return false;
+            }
+            return true;
         }
-        return shouldRise || bottomParticleEnergy > 0.006f;
     }
 
     private void drawBottomAmbientParticles(Canvas canvas) {
-        if (!client.isBottomParticlesEnabled() && bottomParticleEnergy <= 0.008f) return;
-        float energy = MotionKit.clamp01(bottomParticleEnergy);
-        if (energy <= 0.008f) return;
+        if (bottomMistAlpha <= 0.006f && particleFadeAlpha <= 0.006f) return;
 
         float mistScale = activeMistScale();
-        if (mistScale > 0.01f) {
+        if (mistScale > 0.01f && bottomMistAlpha > 0.006f) {
+            float mA = MotionKit.clamp01(bottomMistAlpha);
             float mistH = 210f;
             pFill.setAlpha(255);
             pFill.setShader(new LinearGradient(
                 0f, H - mistH, 0f, H,
                 new int[]{
                     Color.TRANSPARENT,
-                    Color.argb(Math.round(28f * energy * mistScale), 238, 244, 255),
-                    Color.argb(Math.round(82f * energy * mistScale), 255, 255, 255)
+                    Color.argb(Math.round(28f * mA * mistScale), 238, 244, 255),
+                    Color.argb(Math.round(82f * mA * mistScale), 255, 255, 255)
                 },
                 new float[]{0f, 0.58f, 1f},
                 Shader.TileMode.CLAMP
@@ -511,17 +576,22 @@ final class CodaTvView extends View {
             pFill.setShader(null);
         }
 
+        float pMaster = MotionKit.clamp01(particleFadeAlpha);
+        if (pMaster <= 0.006f) return;
+
         // Delicate, abundant luminous rising / falling white stardust micro-particles
         int count = activeParticleCount();
         for (int i = 0; i < count; i++) {
             float y = pY[i];
             float maxR = pMaxRise[i];
-            if (y > H + 4f || y < H - maxR) continue;
-            float hFrac = MotionKit.clamp01((H - y) / Math.max(1f, maxR));
-            float envIn = MotionKit.clamp01(hFrac / 0.10f);
+            if (y >= H + 1f || y < H - maxR) continue;
+            float distFromBottom = H - y;
+            float hFrac = MotionKit.clamp01(distFromBottom / Math.max(1f, maxR));
+            // 12px crisp edge anti-aliasing ONLY at y=H so particles emerge immediately bright from bottom!
+            float envIn = MotionKit.clamp01(distFromBottom / 12f);
             float envOut = (float) Math.pow(1f - hFrac, 1.50);
-            float twinkle = 0.70f + 0.30f * (float) Math.sin(fluidPhase * 4.4f + pPhase[i]);
-            float a = energy * pAlphaMul[i] * envIn * envOut * twinkle;
+            float twinkle = 0.72f + 0.28f * (float) Math.sin(fluidPhase * 4.4f + pPhase[i]);
+            float a = pMaster * pAlphaMul[i] * envIn * envOut * twinkle;
             if (a <= 0.015f) continue;
 
             float x = pX[i];
@@ -807,6 +877,10 @@ final class CodaTvView extends View {
         modalOpenSpring.snap(0f);
         modalOpenSpring.setTarget(1f);
         particleSettingsIdx = 0;
+        particlesRising = false;
+        bottomMistAlpha = 0f;
+        particleFadeAlpha = 0f;
+        resetParticlesBelowBottom();
         invalidate();
     }
 
@@ -969,7 +1043,10 @@ final class CodaTvView extends View {
         if (full) {
             focusZone = FocusZone.NOW_PLAYING_CONTROLS;
             npControlFocus = 2;
-            npRightSwitchMs = SystemClock.uptimeMillis();
+            long now = SystemClock.uptimeMillis();
+            npRightSwitchMs = now;
+            npCommentsMotion.triggerCascade(now, commentsScroll);
+            npQueueMotion.triggerCascade(now, queueScroll);
         } else {
             focusZone = FocusZone.CONTENT;
         }
@@ -1134,25 +1211,28 @@ final class CodaTvView extends View {
         if (npT <= 0.008f) {
             drawBrowseShell(canvas, playing);
         } else if (npT >= 0.992f) {
-            drawNowPlayingFullscreen(canvas, dt, playing);
-        } else {
-            // Smooth cross-transition between Browse Shell and Full-Screen Now Playing
-            canvas.save();
-            float bgScale = 1f - 0.032f * npT;
-            canvas.translate(W * 0.5f, H * 0.5f);
-            canvas.scale(bgScale, bgScale);
-            canvas.translate(-W * 0.5f, -H * 0.5f);
+            drawNowPlayingFullscreen(canvas, dt, playing, 1f);
+        } else if (npT < 0.34f) {
+            // Phase A (0 -> 0.34): ZERO saveLayerAlpha, ZERO double-scene render, ZERO full-screen scale!
+            // 1. Crisp 1:1 cached Browse Shell stays sharp behind curtain
             drawBrowseShell(canvas, playing);
-            canvas.restore();
-
-            int layer = canvas.saveLayerAlpha(0, 0, W, H, Math.round(255f * MotionKit.easeOutCubic(npT)));
-            float fgScale = 0.96f + 0.04f * MotionKit.easeOutCubic(npT);
-            float fgDy = 26f * (1f - MotionKit.easeOutCubic(npT));
-            canvas.translate(W * 0.5f, H * 0.5f + fgDy);
-            canvas.scale(fgScale, fgScale);
-            canvas.translate(-W * 0.5f, -H * 0.5f);
-            drawNowPlayingFullscreen(canvas, dt, playing);
-            canvas.restoreToCount(layer);
+            // 2. Single cheap ambient deep curtain smoothly veils Browse Shell -> reaches 100% curDeep at 0.34
+            float veilT = MotionKit.easeOutCubic(npT / 0.34f);
+            pFill.setShader(null);
+            pFill.setColor(MotionKit.scaleAlpha(curDeep, veilT));
+            canvas.drawRect(0f, 0f, W, H, pFill);
+            // 3. Shared-Element Hero Cover lifts off mini-bar FIRST & arcs smoothly upward ("04 封面先动")
+            float artSize = playing ? 464f : 444f;
+            float artLeft = 112f + (464f - artSize) * 0.5f;
+            float artTop = 104f + (464f - artSize) * 0.5f;
+            float rawCover = MotionKit.clamp01(npT / 0.82f);
+            float coverT = rawCover * (2f - rawCover);
+            drawHeroTransitionCover(canvas, activeDisplayTrack(), coverT, artLeft, artTop, artSize);
+        } else {
+            // Phase B (0.34 -> 1.0): ONLY Now Playing renders (single scene per frame, zero FBO!).
+            // Base curDeep matches end of Phase A bit-for-bit; hero cover completes arc, fluid orbs follow,
+            // and title -> soundwave slider -> transport controls -> right column stagger gracefully into view!
+            drawNowPlayingFullscreen(canvas, dt, playing, npT);
         }
 
         ModalType activeModal = modal != ModalType.NONE ? modal : renderedModal;
@@ -1468,49 +1548,39 @@ final class CodaTvView extends View {
     // ---- Ambient Fluid Background ----
 
     private void drawFluidBackground(Canvas canvas, boolean fullIntensity) {
+        drawFluidBackground(canvas, fullIntensity, 1f);
+    }
+
+    private void drawFluidBackground(Canvas canvas, boolean fullIntensity, float orbIntensity) {
         pFill.setShader(null);
         pFill.setAlpha(255);
         if (!fullIntensity) {
-            // Fast lightweight Browse Shell backdrop (1 gradient + 1 subtle orb -> 60fps on Android 9 TV!)
-            pFill.setShader(new LinearGradient(
-                0, 0, W, H,
-                Color.rgb(10, 13, 21),
-                Color.rgb(13, 18, 30),
-                Shader.TileMode.CLAMP
-            ));
+            // Fast lightweight Browse Shell backdrop (cached shader + 1 subtle orb -> locked 60fps!)
+            pFill.setShader(browseBgShader);
             canvas.drawRect(0, 0, W, H, pFill);
             pFill.setShader(null);
-            drawGlowOrb(canvas, 1420f, 240f, 620f, withAlpha(curPrimary, 46));
+            drawGlowOrb(canvas, 1420f, 240f, 580f, withAlpha(curPrimary, 44));
             return;
         }
 
+        // Solid velvet artwork deep base (bit-for-bit seamless with Phase A transition curtain!)
         pFill.setColor(curDeep);
         canvas.drawRect(0, 0, W, H, pFill);
 
-        float breath = audio.isPlaying() ? (1f + 0.06f * (float) Math.sin(fluidPhase * 3.1f)) : 1f;
-        int alpha1 = 205;
-        int alpha2 = 175;
-        int alpha3 = 140;
+        float orbT = MotionKit.clamp01(orbIntensity);
+        if (orbT <= 0.01f) return;
 
-        float x1 = W * (0.30f + 0.16f * (float) Math.sin(fluidPhase * 0.65f));
-        float y1 = H * (0.32f + 0.14f * (float) Math.cos(fluidPhase * 0.48f));
-        drawGlowOrb(canvas, x1, y1, 780f * breath, withAlpha(curPrimary, alpha1));
+        // 2 balanced ambient palette orbs (~65% lower GPU fill-rate than v2.0.2's 3 giant orbs + scrim!)
+        float breath = audio.isPlaying() ? (1f + 0.05f * (float) Math.sin(fluidPhase * 2.9f)) : 1f;
+        float swell = 0.78f + 0.22f * orbT;
 
-        float x2 = W * (0.76f + 0.14f * (float) Math.cos(fluidPhase * 0.55f + 1.4f));
-        float y2 = H * (0.45f + 0.18f * (float) Math.sin(fluidPhase * 0.62f + 0.8f));
-        drawGlowOrb(canvas, x2, y2, 720f * breath, withAlpha(curAccent, alpha2));
+        float x1 = W * (0.28f + 0.11f * (float) Math.sin(fluidPhase * 0.62f));
+        float y1 = H * (0.34f + 0.11f * (float) Math.cos(fluidPhase * 0.46f));
+        drawGlowOrb(canvas, x1, y1, 640f * breath * swell, withAlpha(curPrimary, Math.round(154f * orbT)));
 
-        float x3 = W * (0.52f + 0.20f * (float) Math.sin(fluidPhase * 0.42f + 2.6f));
-        float y3 = H * (0.82f + 0.12f * (float) Math.cos(fluidPhase * 0.51f));
-        drawGlowOrb(canvas, x3, y3, 820f, withAlpha(curSecondary, alpha3));
-
-        pFill.setShader(new LinearGradient(
-            0, 0, W, H,
-            new int[]{Color.argb(65, 6, 8, 14), Color.argb(105, 5, 7, 12)},
-            null, Shader.TileMode.CLAMP
-        ));
-        canvas.drawRect(0, 0, W, H, pFill);
-        pFill.setShader(null);
+        float x2 = W * (0.76f + 0.10f * (float) Math.cos(fluidPhase * 0.52f + 1.4f));
+        float y2 = H * (0.54f + 0.13f * (float) Math.sin(fluidPhase * 0.58f + 0.8f));
+        drawGlowOrb(canvas, x2, y2, 600f * breath * swell, withAlpha(curAccent, Math.round(126f * orbT)));
     }
 
     private void drawGlowOrb(Canvas canvas, float cx, float cy, float radius, int color) {
@@ -3378,6 +3448,15 @@ final class CodaTvView extends View {
         boolean hasFocus, int selectedIdx, int scrollIdx, boolean showPlatformBadge,
         MotionKit.ScrollRevealState motion, String keyPrefix
     ) {
+        drawTrackTable(canvas, tracks, x, y, w, h, hasFocus, selectedIdx, scrollIdx, showPlatformBadge, motion, keyPrefix, 1f);
+    }
+
+    private void drawTrackTable(
+        Canvas canvas, List<Models.Track> tracks, float x, float y, float w, float h,
+        boolean hasFocus, int selectedIdx, int scrollIdx, boolean showPlatformBadge,
+        MotionKit.ScrollRevealState motion, String keyPrefix, float masterAlpha
+    ) {
+        if (masterAlpha <= 0.015f) return;
         float rowH = 70f;
         float gap = 7f;
         float step = rowH + gap;
@@ -3411,7 +3490,7 @@ final class CodaTvView extends View {
 
                 int visSlot = idx - start;
                 motion.evaluate(idx, visSlot, frameNowMs, 26f, 65, 34, tmpMotion3);
-                float rowAlpha = tmpMotion3[0] * edgeA;
+                float rowAlpha = tmpMotion3[0] * edgeA * masterAlpha;
                 if (rowAlpha <= 0.01f) continue;
                 float ry = baseRy + tmpMotion3[1];
                 float revealScale = tmpMotion3[2];
@@ -3520,13 +3599,19 @@ final class CodaTvView extends View {
         }
 
         RectF thumb = new RectF(356, 972, 418, 1034);
-        Bitmap cover = cur == null ? null : host.lookupBitmap(cur.coverUrl);
-        if (cover != null) drawRoundedBitmap(canvas, cover, thumb, 16);
-        else {
-            pFill.setColor(Color.rgb(40, 50, 74));
+        if (npOpenSpring.value > 0.008f) {
+            // Cover has lifted off into Shared-Element flight -> show subtle empty recessed socket
+            pFill.setColor(Color.argb(115, 14, 18, 30));
             canvas.drawRoundRect(thumb, 16, 16, pFill);
-            setText(26, Typeface.BOLD, Color.argb(150, 255, 255, 255), Paint.Align.CENTER);
-            canvas.drawText("♪", thumb.centerX(), thumb.centerY() + 9, tp);
+        } else {
+            Bitmap cover = cur == null ? null : host.lookupBitmap(cur.coverUrl);
+            if (cover != null) drawRoundedBitmap(canvas, cover, thumb, 16);
+            else {
+                pFill.setColor(Color.rgb(40, 50, 74));
+                canvas.drawRoundRect(thumb, 16, 16, pFill);
+                setText(26, Typeface.BOLD, Color.argb(150, 255, 255, 255), Paint.Align.CENTER);
+                canvas.drawText("♪", thumb.centerX(), thumb.centerY() + 9, tp);
+            }
         }
 
         setText(20, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
@@ -3611,6 +3696,17 @@ final class CodaTvView extends View {
         float expandVal, boolean focused, boolean scrubbing, boolean playing,
         boolean showMiniTimeLabels
     ) {
+        drawSoundwaveSlider(canvas, x1, x2, cy, frac, posMs, durMs, expandVal, focused, scrubbing, playing, showMiniTimeLabels, 1f);
+    }
+
+    private void drawSoundwaveSlider(
+        Canvas canvas, float x1, float x2, float cy,
+        float frac, long posMs, long durMs,
+        float expandVal, boolean focused, boolean scrubbing, boolean playing,
+        boolean showMiniTimeLabels, float masterAlpha
+    ) {
+        float ma = MotionKit.clamp01(masterAlpha);
+        if (ma <= 0.015f) return;
         float ex = MotionKit.clamp01(expandVal);
         float f = clamp(frac, 0f, 1f);
         float w = Math.max(40f, x2 - x1);
@@ -3623,7 +3719,7 @@ final class CodaTvView extends View {
         // 1. Outer frosted glass capsule track
         tmpRect.set(x1, top, x2, bot);
         pFill.setShader(null);
-        pFill.setColor(Color.argb(Math.round(52f + 56f * ex), 220, 234, 255));
+        pFill.setColor(Color.argb(Math.round((52f + 56f * ex) * ma), 220, 234, 255));
         canvas.drawRoundRect(tmpRect, r, r, pFill);
 
         // 2. Filled left electric blue gradient section + animated soundwave bars ("音浪")
@@ -3636,7 +3732,9 @@ final class CodaTvView extends View {
             pFill.setAlpha(255);
             pFill.setShader(new LinearGradient(
                 x1, top, Math.max(x1 + 20f, knobX), top,
-                Color.rgb(30, 114, 255), Color.rgb(86, 178, 255), Shader.TileMode.CLAMP
+                MotionKit.scaleAlpha(Color.rgb(30, 114, 255), ma),
+                MotionKit.scaleAlpha(Color.rgb(86, 178, 255), ma),
+                Shader.TileMode.CLAMP
             ));
             canvas.drawRect(x1, top, Math.min(x2, knobX + r * 0.5f), bot, pFill);
             pFill.setShader(null);
@@ -3661,7 +3759,7 @@ final class CodaTvView extends View {
                 float minBh = 3.5f;
                 float maxBh = Math.max(4f, trackH - 8f);
                 float bh = minBh + (maxBh - minBh) * wave * (0.35f + 0.65f * ex);
-                pFill.setColor(Color.argb(Math.round(175f + 75f * ex), 236, 248, 255));
+                pFill.setColor(Color.argb(Math.round((175f + 75f * ex) * ma), 236, 248, 255));
                 canvas.drawRoundRect(bx - 1.5f, cy - bh * 0.5f, bx + 1.5f, cy + bh * 0.5f, 1.5f, 1.5f, pFill);
                 barIdx++;
             }
@@ -3672,15 +3770,15 @@ final class CodaTvView extends View {
         float step = 8.5f;
         for (float bx = Math.max(x1 + 12f, knobX + 14f); bx < x2 - 8f; bx += step) {
             float tickH = 3.5f + 5.5f * ex;
-            pFill.setColor(Color.argb(Math.round(78f + 58f * ex), 210, 226, 250));
+            pFill.setColor(Color.argb(Math.round((78f + 58f * ex) * ma), 210, 226, 250));
             canvas.drawRoundRect(bx - 1.2f, cy - tickH * 0.5f, bx + 1.2f, cy + tickH * 0.5f, 1.2f, 1.2f, pFill);
         }
 
         // Focus / scrub outline on track
         if (ex > 0.02f) {
             pStroke.setColor(scrubbing
-                ? MotionKit.scaleAlpha(Color.rgb(118, 202, 255), ex)
-                : MotionKit.scaleAlpha(Color.argb(220, 255, 255, 255), ex));
+                ? MotionKit.scaleAlpha(Color.rgb(118, 202, 255), ex * ma)
+                : MotionKit.scaleAlpha(Color.argb(220, 255, 255, 255), ex * ma));
             pStroke.setStrokeWidth(scrubbing ? 2.8f : 2.2f);
             canvas.drawRoundRect(tmpRect, r, r, pStroke);
         }
@@ -3688,18 +3786,18 @@ final class CodaTvView extends View {
         // 4. White Circular Knob with 3-bar audio waveform glyph ("|‖|")
         float knobR = 11.5f + 5.5f * ex;
         // Soft drop shadow
-        pFill.setColor(Color.argb(Math.round(70f + 55f * ex), 0, 0, 0));
+        pFill.setColor(Color.argb(Math.round((70f + 55f * ex) * ma), 0, 0, 0));
         canvas.drawCircle(knobX, cy + 2.5f, knobR + 1.5f, pFill);
         // Pure white thumb
-        pFill.setColor(Color.WHITE);
+        pFill.setColor(MotionKit.scaleAlpha(Color.WHITE, ma));
         canvas.drawCircle(knobX, cy, knobR, pFill);
         if (scrubbing) {
-            pStroke.setColor(Color.rgb(46, 138, 255));
+            pStroke.setColor(MotionKit.scaleAlpha(Color.rgb(46, 138, 255), ma));
             pStroke.setStrokeWidth(3f);
             canvas.drawCircle(knobX, cy, knobR + 1.5f, pStroke);
         }
         // Centered 3-bar blue waveform glyph inside knob
-        int glyphCol = scrubbing ? Color.rgb(24, 108, 255) : Color.rgb(44, 128, 248);
+        int glyphCol = MotionKit.scaleAlpha(scrubbing ? Color.rgb(24, 108, 255) : Color.rgb(44, 128, 248), ma);
         pFill.setColor(glyphCol);
         float gw = 2.2f;
         float gGap = 4.4f;
@@ -3710,20 +3808,21 @@ final class CodaTvView extends View {
         canvas.drawRoundRect(knobX + gGap - gw * 0.5f, cy - ghSide, knobX + gGap + gw * 0.5f, cy + ghSide, 1.1f, 1.1f, pFill);
 
         // 5. Floating Dark Pill Time Tooltip Bubble above Knob (pops up on focus / scrub!)
-        if (ex > 0.04f) {
+        if (ex > 0.04f && ma > 0.25f) {
+            float tipA = ex * ma;
             int pct = Math.round(f * 100f);
             String tipText = scrubbing
                 ? (Models.formatTime(posMs) + " · " + pct + "%  ← → 拖动")
                 : (Models.formatTime(posMs) + " · " + pct + "%  按OK拖动");
-            setText(14f, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, ex), Paint.Align.CENTER);
+            setText(14f, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, tipA), Paint.Align.CENTER);
             float bw = tp.measureText(tipText) + 26f;
             float bh = 28f;
             float bxCenter = clamp(knobX, x1 + bw * 0.5f, x2 - bw * 0.5f);
             float byBot = top - 10f - 6f * (1f - ex);
             tmpRect2.set(bxCenter - bw * 0.5f, byBot - bh, bxCenter + bw * 0.5f, byBot);
-            pFill.setColor(MotionKit.scaleAlpha(Color.argb(242, 16, 22, 36), ex));
+            pFill.setColor(MotionKit.scaleAlpha(Color.argb(242, 16, 22, 36), tipA));
             canvas.drawRoundRect(tmpRect2, 14f, 14f, pFill);
-            pStroke.setColor(MotionKit.scaleAlpha(scrubbing ? Color.rgb(92, 182, 255) : Color.argb(135, 160, 206, 255), ex));
+            pStroke.setColor(MotionKit.scaleAlpha(scrubbing ? Color.rgb(92, 182, 255) : Color.argb(135, 160, 206, 255), tipA));
             pStroke.setStrokeWidth(1.6f);
             canvas.drawRoundRect(tmpRect2, 14f, 14f, pStroke);
             canvas.drawText(tipText, bxCenter, byBot - 9f, tp);
@@ -3731,9 +3830,9 @@ final class CodaTvView extends View {
 
         // 6. Time labels below bar
         if (showMiniTimeLabels) {
-            setText(13f, Typeface.NORMAL, Color.argb(175, 200, 214, 238), Paint.Align.LEFT);
+            setText(13f, Typeface.NORMAL, Color.argb(Math.round(175f * ma), 200, 214, 238), Paint.Align.LEFT);
             canvas.drawText(Models.formatTime(posMs), x1, cy + 28f, tp);
-            setText(13f, Typeface.NORMAL, Color.argb(175, 200, 214, 238), Paint.Align.RIGHT);
+            setText(13f, Typeface.NORMAL, Color.argb(Math.round(175f * ma), 200, 214, 238), Paint.Align.RIGHT);
             canvas.drawText(Models.formatTime(durMs), x2, cy + 28f, tp);
         }
     }
@@ -3746,104 +3845,168 @@ final class CodaTvView extends View {
         canvas.drawRoundRect(cx - 9f, cy + 5f, cx + 5f, cy + 7.5f, 1.5f, 1.5f, pFill);
     }
 
-    // ---- Full-Screen Now Playing ----
+    // ---- Full-Screen Now Playing + Shared-Element Hero Cover Morph (Zero-FBO 60fps) ----
 
-    private void drawNowPlayingFullscreen(Canvas canvas, float dt, boolean playing) {
-        drawFluidBackground(canvas, true);
+    /**
+     * Shared-element album cover gliding along a subtle curved S-arc between the bottom
+     * mini-player thumbnail [356, 972, 418, 1034] and the Now Playing hero artwork showcase.
+     * Used seamlessly across both Phase A and Phase B with zero discontinuity.
+     */
+    private void drawHeroTransitionCover(Canvas canvas, Models.Track cur, float coverT, float targetLeft, float targetTop, float targetSize) {
+        float t = MotionKit.clamp01(coverT);
+        float startCx = 387f;
+        float startCy = 1003f;
+        float startSize = 62f;
+        float endCx = targetLeft + targetSize * 0.5f;
+        float endCy = targetTop + targetSize * 0.5f;
+
+        float arcWave = (float) Math.sin(t * Math.PI);
+        float cx = startCx + (endCx - startCx) * t - 42f * arcWave;
+        float cy = startCy + (endCy - startCy) * t - 18f * arcWave;
+        float sz = startSize + (targetSize - startSize) * t;
+        float rad = 16f + (28f - 16f) * t;
+
+        float left = cx - sz * 0.5f;
+        float top = cy - sz * 0.5f;
+
+        // Luminous trailing color halo during flight ("04 封面先动，背景跟上")
+        if (t > 0.03f && t < 0.99f) {
+            drawGlowOrb(canvas, cx, cy, sz * 0.85f, withAlpha(curPrimary, Math.round(135f * arcWave)));
+        }
+
+        // Grounded shadow scaling smoothly with cover lift
+        float shX = 2f + 4f * t;
+        float shY = 4f + 14f * t;
+        tmpRect.set(left + shX, top + shY, left + sz + shX, top + sz + shY);
+        pFill.setShader(null);
+        pFill.setColor(Color.argb(Math.round(52f + 63f * t), 0, 0, 0));
+        canvas.drawRoundRect(tmpRect, rad + 2f, rad + 2f, pFill);
+
+        tmpRect.set(left, top, left + sz, top + sz);
+        Bitmap cover = cur == null ? null : host.lookupBitmap(cur.coverUrl);
+        if (cover != null) {
+            drawRoundedBitmap(canvas, cover, tmpRect, rad);
+        } else {
+            pFill.setColor(Color.argb(160, 26, 34, 52));
+            canvas.drawRoundRect(tmpRect, rad, rad, pFill);
+            setText(24f + 72f * t, Typeface.BOLD, Color.argb(130, 255, 255, 255), Paint.Align.CENTER);
+            canvas.drawText("♪", tmpRect.centerX(), tmpRect.centerY() + (8f + 26f * t), tp);
+        }
+
+        // Delicate specular glass rim during hero flight
+        if (t > 0.02f && t < 0.985f) {
+            pStroke.setColor(MotionKit.scaleAlpha(Color.argb(130, 255, 255, 255), arcWave));
+            pStroke.setStrokeWidth(2f);
+            canvas.drawRoundRect(tmpRect, rad, rad, pStroke);
+        }
+    }
+
+    private void drawNowPlayingFullscreen(Canvas canvas, float dt, boolean playing, float npT) {
+        boolean settling = npT < 0.992f;
+        float bgFollow = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.34f) / 0.66f)) : 1f;
+        drawFluidBackground(canvas, true, bgFollow);
         drawBottomAmbientParticles(canvas);
 
         Models.Track cur = activeDisplayTrack();
         Models.ResolvedStream stream = audio.currentStream();
 
-        setText(16, Typeface.BOLD, Color.argb(175, 255, 255, 255), Paint.Align.LEFT);
-        canvas.drawText("听屿 lsleon  ·  沉浸播放", 112, 54, tp);
-        String rightHint = (currentLyrics.sourceLabel.isEmpty() ? "" : currentLyrics.sourceLabel + "  ·  ")
-            + "↑ 浏览右侧列表  ·  菜单键 换源  ·  返回键 回到列表";
-        setText(15, Typeface.NORMAL, Color.argb(155, 232, 240, 255), Paint.Align.RIGHT);
-        canvas.drawText(rightHint, 1812, 54, tp);
+        // Staggered motion windows ("03 错峰：封面先动 -> 标题 -> 音浪进度条 -> 控制键波浪 -> 右侧歌词")
+        float hdrT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.36f) / 0.36f)) : 1f;
+        float titleT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.42f) / 0.36f)) : 1f;
+        float barT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.48f) / 0.38f)) : 1f;
+        float pillT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.58f) / 0.38f)) : 1f;
+        float rightT = settling ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.54f) / 0.44f)) : 1f;
 
-        float artSize = playing ? 464f : 444f;
-        float artLeft = 112 + (464f - artSize) / 2f;
-        float artTop = 104 + (464f - artSize) / 2f;
-
-        tmpRect.set(artLeft + 6, artTop + 18, artLeft + artSize + 6, artTop + artSize + 18);
-        pFill.setColor(Color.argb(115, 0, 0, 0));
-        canvas.drawRoundRect(tmpRect, 30, 30, pFill);
-
-        tmpRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize);
-        Bitmap cover = cur == null ? null : host.lookupBitmap(cur.coverUrl);
-        if (cover != null) drawRoundedBitmap(canvas, cover, tmpRect, 28);
-        else {
-            pFill.setColor(Color.argb(140, 26, 34, 52));
-            canvas.drawRoundRect(tmpRect, 28, 28, pFill);
-            setText(96, Typeface.BOLD, Color.argb(120, 255, 255, 255), Paint.Align.CENTER);
-            canvas.drawText("♪", tmpRect.centerX(), tmpRect.centerY() + 34, tp);
+        if (hdrT > 0.015f) {
+            float hdrDy = -14f * (1f - hdrT);
+            setText(16, Typeface.BOLD, Color.argb(Math.round(175f * hdrT), 255, 255, 255), Paint.Align.LEFT);
+            canvas.drawText("听屿 lsleon  ·  沉浸播放", 112, 54f + hdrDy, tp);
+            String rightHint = (currentLyrics.sourceLabel.isEmpty() ? "" : currentLyrics.sourceLabel + "  ·  ")
+                + "↑ 浏览右侧列表  ·  菜单键 换源  ·  返回键 回到列表";
+            setText(15, Typeface.NORMAL, Color.argb(Math.round(155f * hdrT), 232, 240, 255), Paint.Align.RIGHT);
+            canvas.drawText(rightHint, 1812, 54f + hdrDy, tp);
         }
 
-        setText(34, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
-        canvas.drawText(cur == null ? "未在播放" : ellipsize(cur.name, 590), 112, 610, tp);
-        setText(21, Typeface.NORMAL, Color.argb(200, 230, 238, 252), Paint.Align.LEFT);
-        canvas.drawText(cur == null ? "" : ellipsize(cur.subtitle(), 590), 112, 644, tp);
+        // Song Title & Artist gliding softly up below cover
+        if (titleT > 0.015f) {
+            float tDy = 24f * (1f - titleT);
+            setText(34, Typeface.BOLD, Color.argb(Math.round(255f * titleT), 255, 255, 255), Paint.Align.LEFT);
+            canvas.drawText(cur == null ? "未在播放" : ellipsize(cur.name, 590), 112, 610f + tDy, tp);
+            setText(21, Typeface.NORMAL, Color.argb(Math.round(200f * titleT), 230, 238, 252), Paint.Align.LEFT);
+            canvas.drawText(cur == null ? "" : ellipsize(cur.subtitle(), 590), 112, 644f + tDy, tp);
+        }
 
+        // Soundwave Progress Slider + Timestamps + Quality Badge
         long pos = audio.position();
         long dur = audio.duration();
-        float frac = touchScrubbingNp ? touchScrubFrac : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f);
-        long displayPos = touchScrubbingNp ? Math.round(dur * frac) : pos;
-        float pLeft = 112f;
-        float pRight = 700f;
-        float pY = 722f;
-        boolean npSliderFoc = (focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 7);
-        drawSoundwaveSlider(
-            canvas, pLeft, pRight, pY,
-            frac, displayPos, dur,
-            npSliderExpandSpring.value,
-            npSliderFoc, npSliderFoc || touchScrubbingNp, playing,
-            false
-        );
+        if (barT > 0.015f) {
+            float bDy = 28f * (1f - barT);
+            float frac = touchScrubbingNp ? touchScrubFrac : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f);
+            long displayPos = touchScrubbingNp ? Math.round(dur * frac) : pos;
+            float pLeft = 112f;
+            float pRight = 700f;
+            float pY = 722f + bDy;
+            boolean npSliderFoc = (focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 7);
+            drawSoundwaveSlider(
+                canvas, pLeft, pRight, pY,
+                frac, displayPos, dur,
+                npSliderExpandSpring.value,
+                npSliderFoc, npSliderFoc || touchScrubbingNp, playing,
+                false, barT
+            );
 
-        setText(16, Typeface.NORMAL, Color.argb(185, 235, 242, 255), Paint.Align.LEFT);
-        canvas.drawText(Models.formatTime(displayPos), pLeft, pY + 38, tp);
-        setText(16, Typeface.NORMAL, Color.argb(185, 235, 242, 255), Paint.Align.RIGHT);
-        canvas.drawText(dur > 0 ? ("-" + Models.formatTime(Math.max(0, dur - displayPos))) : "0:00", pRight, pY + 38, tp);
+            setText(16, Typeface.NORMAL, Color.argb(Math.round(185f * barT), 235, 242, 255), Paint.Align.LEFT);
+            canvas.drawText(Models.formatTime(displayPos), pLeft, pY + 38, tp);
+            setText(16, Typeface.NORMAL, Color.argb(Math.round(185f * barT), 235, 242, 255), Paint.Align.RIGHT);
+            canvas.drawText(dur > 0 ? ("-" + Models.formatTime(Math.max(0, dur - displayPos))) : "0:00", pRight, pY + 38, tp);
 
-        String qBadge = audio.isBuffering() ? "缓冲中..." : (stream != null ? stream.badgeText() : "准备音源...");
-        setText(15, Typeface.BOLD, Color.argb(235, 245, 248, 255), Paint.Align.CENTER);
-        float qW = tp.measureText(qBadge) + 34;
-        RectF qRect = new RectF((pLeft + pRight) / 2f - qW / 2f, pY + 20, (pLeft + pRight) / 2f + qW / 2f, pY + 46);
-        pFill.setColor(Color.argb(58, 255, 255, 255));
-        canvas.drawRoundRect(qRect, 15, 15, pFill);
-        canvas.drawText(qBadge, qRect.centerX(), qRect.centerY() + 5, tp);
+            String qBadge = audio.isBuffering() ? "缓冲中..." : (stream != null ? stream.badgeText() : "准备音源...");
+            setText(15, Typeface.BOLD, Color.argb(Math.round(235f * barT), 245, 248, 255), Paint.Align.CENTER);
+            float qW = tp.measureText(qBadge) + 34;
+            tmpRect.set((pLeft + pRight) / 2f - qW / 2f, pY + 20, (pLeft + pRight) / 2f + qW / 2f, pY + 46);
+            pFill.setColor(Color.argb(Math.round(58f * barT), 255, 255, 255));
+            canvas.drawRoundRect(tmpRect, 15, 15, pFill);
+            canvas.drawText(qBadge, tmpRect.centerX(), tmpRect.centerY() + 5, tp);
+        }
 
+        // Transport Controls with subtle staggered left-to-right ripple wave
         String modeIcon = playMode == Models.PlayMode.SINGLE ? "↻1" : (playMode == Models.PlayMode.SHUFFLE ? "⇄" : "↻");
         float[] tx = {144, 248, 366, 484, 588};
         float ty = 828;
         for (int i = 0; i < 5; i++) {
+            float btnT = settling
+                ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - (0.50f + i * 0.025f)) / 0.34f))
+                : 1f;
+            if (btnT <= 0.015f) continue;
+
             boolean focused = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == i;
             String nKey = "npc:" + i;
             float ft = focusTracker.get(nKey, focused);
             float ps = itemPressScale(nKey, frameNowMs);
             float r = (i == 2) ? 44f : 32f;
+            float bDy = 26f * (1f - btnT);
+            float enterSc = 0.88f + 0.12f * btnT;
 
             canvas.save();
-            canvas.translate(tx[i], ty - 3.5f * ft);
-            float sc = (1f + 0.08f * ft) * ps;
+            canvas.translate(tx[i], ty + bDy - 3.5f * ft);
+            float sc = enterSc * (1f + 0.08f * ft) * ps;
             canvas.scale(sc, sc);
             canvas.translate(-tx[i], -ty);
 
             int idleFill = (i == 2) ? Color.argb(58, 255, 255, 255) : Color.TRANSPARENT;
-            int fill = MotionKit.lerpColor(idleFill, Color.WHITE, ft);
+            int fill = MotionKit.scaleAlpha(MotionKit.lerpColor(idleFill, Color.WHITE, ft), btnT);
             if (Color.alpha(fill) > 2) {
                 pFill.setColor(fill);
                 canvas.drawCircle(tx[i], ty, r + 3f * ft, pFill);
             }
             if (ft > 0.02f) {
-                pStroke.setColor(MotionKit.scaleAlpha(Color.rgb(92, 174, 255), ft));
+                pStroke.setColor(MotionKit.scaleAlpha(Color.rgb(92, 174, 255), ft * btnT));
                 pStroke.setStrokeWidth(3.8f);
                 canvas.drawCircle(tx[i], ty, r + 5f * ft, pStroke);
             }
 
             int baseGlyph = (i == 4 && host.isTrackLiked(cur)) ? Color.rgb(255, 92, 114) : Color.WHITE;
-            int glyphColor = MotionKit.lerpColor(baseGlyph, Color.rgb(16, 22, 36), ft);
+            int glyphColor = MotionKit.scaleAlpha(MotionKit.lerpColor(baseGlyph, Color.rgb(16, 22, 36), ft), btnT);
             if (i == 0) {
                 setText(22, Typeface.BOLD, glyphColor, Paint.Align.CENTER);
                 canvas.drawText(modeIcon, tx[i], ty + 8, tp);
@@ -3856,72 +4019,97 @@ final class CodaTvView extends View {
             canvas.restore();
         }
 
+        // Bottom Left Action Pills
         String[] panelNames = {"歌词", "氛围", "热评", "队列"};
-        boolean pFocus = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 5;
-        float pFt = focusTracker.get("npc:5", pFocus);
-        float pPs = itemPressScale("npc:5", frameNowMs);
-        canvas.save();
-        canvas.translate(251f, 947f - 3f * pFt);
-        canvas.scale((1f + 0.03f * pFt) * pPs, (1f + 0.03f * pFt) * pPs);
-        canvas.translate(-251f, -947f);
-        tmpRect.set(112, 918, 390, 976);
-        pFill.setColor(MotionKit.lerpColor(Color.argb(46, 255, 255, 255), Color.WHITE, pFt));
-        canvas.drawRoundRect(tmpRect, 29, 29, pFill);
-        if (pFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 29, pFt);
-        setText(19, Typeface.BOLD, MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 22, 36), pFt), Paint.Align.CENTER);
-        canvas.drawText("右侧视图：" + panelNames[npRightPanel], tmpRect.centerX(), tmpRect.centerY() + 7, tp);
-        canvas.restore();
+        if (pillT > 0.015f) {
+            float pDy = 24f * (1f - pillT);
+            boolean pFocus = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 5;
+            float pFt = focusTracker.get("npc:5", pFocus);
+            float pPs = itemPressScale("npc:5", frameNowMs);
+            canvas.save();
+            canvas.translate(251f, 947f + pDy - 3f * pFt);
+            canvas.scale((1f + 0.03f * pFt) * pPs, (1f + 0.03f * pFt) * pPs);
+            canvas.translate(-251f, -947f);
+            tmpRect.set(112, 918, 390, 976);
+            pFill.setColor(MotionKit.scaleAlpha(MotionKit.lerpColor(Color.argb(46, 255, 255, 255), Color.WHITE, pFt), pillT));
+            canvas.drawRoundRect(tmpRect, 29, 29, pFill);
+            if (pFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 29, pFt * pillT);
+            setText(19, Typeface.BOLD, MotionKit.scaleAlpha(MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 22, 36), pFt), pillT), Paint.Align.CENTER);
+            canvas.drawText("右侧视图：" + panelNames[npRightPanel], tmpRect.centerX(), tmpRect.centerY() + 7, tp);
+            canvas.restore();
 
-        boolean sFocus = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 6;
-        float sFt = focusTracker.get("npc:6", sFocus);
-        float sPs = itemPressScale("npc:6", frameNowMs);
-        canvas.save();
-        canvas.translate(556f, 947f - 3f * sFt);
-        canvas.scale((1f + 0.03f * sFt) * sPs, (1f + 0.03f * sFt) * sPs);
-        canvas.translate(-556f, -947f);
-        tmpRect.set(412, 918, 700, 976);
-        pFill.setColor(MotionKit.lerpColor(Color.argb(46, 255, 255, 255), Color.WHITE, sFt));
-        canvas.drawRoundRect(tmpRect, 29, 29, pFill);
-        if (sFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 29, sFt);
-        setText(19, Typeface.BOLD, MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 22, 36), sFt), Paint.Align.CENTER);
-        canvas.drawText("音源优选 / 换源", tmpRect.centerX(), tmpRect.centerY() + 7, tp);
-        canvas.restore();
+            boolean sFocus = focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 6;
+            float sFt = focusTracker.get("npc:6", sFocus);
+            float sPs = itemPressScale("npc:6", frameNowMs);
+            canvas.save();
+            canvas.translate(556f, 947f + pDy - 3f * sFt);
+            canvas.scale((1f + 0.03f * sFt) * sPs, (1f + 0.03f * sFt) * sPs);
+            canvas.translate(-556f, -947f);
+            tmpRect.set(412, 918, 700, 976);
+            pFill.setColor(MotionKit.scaleAlpha(MotionKit.lerpColor(Color.argb(46, 255, 255, 255), Color.WHITE, sFt), pillT));
+            canvas.drawRoundRect(tmpRect, 29, 29, pFill);
+            if (sFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 29, sFt * pillT);
+            setText(19, Typeface.BOLD, MotionKit.scaleAlpha(MotionKit.lerpColor(Color.WHITE, Color.rgb(16, 22, 36), sFt), pillT), Paint.Align.CENTER);
+            canvas.drawText("音源优选 / 换源", tmpRect.centerX(), tmpRect.centerY() + 7, tp);
+            canvas.restore();
+        }
 
-        // Elastic Sliding Right-column 4-tab view pills (歌词 | 氛围 | 热评 | 队列)
+        // Right Column (4-Tab Pills + Lyrics / Atmosphere / Comments / Queue) gliding horizontally from right
         float tabW = 112f;
         float tabX = 812f;
         npRightTabPill.setTarget(812f + npRightPanel * (tabW + 12f), tabW, 1f);
-        for (int i = 0; i < panelNames.length; i++) {
-            float txPill = tabX + i * (tabW + 12f);
-            tmpRect.set(txPill, 88, txPill + tabW, 130);
-            pFill.setColor(Color.argb(38, 255, 255, 255));
-            canvas.drawRoundRect(tmpRect, 21, 21, pFill);
-        }
-        drawElasticHorizontalPill(canvas, npRightTabPill, 88, 130, 21, Color.argb(238, 255, 255, 255), false, "np_tab");
-        for (int i = 0; i < panelNames.length; i++) {
-            float txPill = tabX + i * (tabW + 12f);
-            boolean active = (npRightPanel == i);
-            setText(17, Typeface.BOLD, active ? Color.rgb(16, 22, 36) : Color.argb(210, 232, 240, 255), Paint.Align.CENTER);
-            canvas.drawText(panelNames[i], txPill + tabW * 0.5f, 115f, tp);
+        if (rightT > 0.015f) {
+            float rDx = 44f * (1f - rightT);
+            canvas.save();
+            canvas.translate(rDx, 0f);
+            for (int i = 0; i < panelNames.length; i++) {
+                float txPill = tabX + i * (tabW + 12f);
+                tmpRect.set(txPill, 88, txPill + tabW, 130);
+                pFill.setColor(Color.argb(Math.round(38f * rightT), 255, 255, 255));
+                canvas.drawRoundRect(tmpRect, 21, 21, pFill);
+            }
+            drawElasticHorizontalPill(canvas, npRightTabPill, 88, 130, 21, Color.argb(Math.round(238f * rightT), 255, 255, 255), false, "np_tab");
+            for (int i = 0; i < panelNames.length; i++) {
+                float txPill = tabX + i * (tabW + 12f);
+                boolean active = (npRightPanel == i);
+                int tc = active ? Color.rgb(16, 22, 36) : Color.argb(210, 232, 240, 255);
+                setText(17, Typeface.BOLD, MotionKit.scaleAlpha(tc, rightT), Paint.Align.CENTER);
+                canvas.drawText(panelNames[i], txPill + tabW * 0.5f, 115f, tp);
+            }
+            canvas.restore();
+
+            float rpT = sectionStagger(npRightSwitchMs, 0, 260);
+            canvas.save();
+            canvas.clipRect(780, 144, 1848, 1026);
+            float totalDx = rDx + (rpT < 0.99f ? 22f * (1f - rpT) : 0f);
+            if (totalDx > 0.3f) {
+                canvas.translate(totalDx, 0f);
+            }
+            if (npRightPanel == 0) drawKaraokeLyricsColumn(canvas, dt, pos, rightT);
+            else if (npRightPanel == 1) drawAtmosphereColumn(canvas, dt, playing, pos, rightT);
+            else if (npRightPanel == 2) drawCommentsColumn(canvas, rightT);
+            else drawQueueColumn(canvas, rightT);
+            canvas.restore();
         }
 
-        float rpT = sectionStagger(npRightSwitchMs, 0, 260);
-        canvas.save();
-        canvas.clipRect(780, 144, 1848, 1026);
-        if (rpT < 0.99f) {
-            canvas.translate(22f * (1f - rpT), 0f);
+        // Hero Album Cover drawn on foreground z-plane so flying cover never gets occluded by fading text!
+        float artSize = playing ? 464f : 444f;
+        float artLeft = 112f + (464f - artSize) * 0.5f;
+        float artTop = 104f + (464f - artSize) * 0.5f;
+        float coverT;
+        if (!settling) {
+            coverT = 1f;
+        } else {
+            float rawCover = MotionKit.clamp01(npT / 0.82f);
+            coverT = rawCover * (2f - rawCover);
         }
-        if (npRightPanel == 0) drawKaraokeLyricsColumn(canvas, dt, pos);
-        else if (npRightPanel == 1) drawAtmosphereColumn(canvas, dt, playing, pos);
-        else if (npRightPanel == 2) drawCommentsColumn(canvas);
-        else drawQueueColumn(canvas);
-        canvas.restore();
+        drawHeroTransitionCover(canvas, cur, coverT, artLeft, artTop, artSize);
     }
 
-    private void drawKaraokeLyricsColumn(Canvas canvas, float dt, long posMs) {
+    private void drawKaraokeLyricsColumn(Canvas canvas, float dt, long posMs, float panelAlpha) {
         List<Models.LyricLine> lines = currentLyrics.lines;
         if (lines.isEmpty()) {
-            setText(30, Typeface.BOLD, Color.argb(175, 255, 255, 255), Paint.Align.LEFT);
+            setText(30, Typeface.BOLD, Color.argb(Math.round(175f * panelAlpha), 255, 255, 255), Paint.Align.LEFT);
             canvas.drawText(currentLyrics.sourceLabel.isEmpty() ? "纯音乐 / 暂无歌词" : currentLyrics.sourceLabel, 820, 520, tp);
             return;
         }
@@ -3959,28 +4147,28 @@ final class CodaTvView extends View {
 
             if (isRemoteFocused) {
                 tmpRect.set(baseX - 24, y - 42, baseX + maxW + 10, y + (line.translation.isEmpty() ? 22 : 56));
-                pFill.setColor(Color.argb(46, 255, 255, 255));
+                pFill.setColor(Color.argb(Math.round(46f * panelAlpha), 255, 255, 255));
                 canvas.drawRoundRect(tmpRect, 18, 18, pFill);
             }
 
             if (isActive) {
-                drawActiveKaraokeLine(canvas, line, posMs, baseX, y, maxW);
+                drawActiveKaraokeLine(canvas, line, posMs, baseX, y, maxW, panelAlpha);
             } else {
-                int alpha = dist == 1 ? 112 : (dist == 2 ? 74 : (dist == 3 ? 46 : 26));
+                int alpha = Math.round((dist == 1 ? 112 : (dist == 2 ? 74 : (dist == 3 ? 46 : 26))) * panelAlpha);
                 setText(35, Typeface.BOLD, Color.argb(alpha, 255, 255, 255), Paint.Align.LEFT);
                 canvas.drawText(ellipsize(line.text, maxW), baseX, y, tp);
                 if (!line.translation.isEmpty()) {
-                    setText(22, Typeface.NORMAL, Color.argb(Math.max(18, alpha - 14), 232, 240, 255), Paint.Align.LEFT);
+                    setText(22, Typeface.NORMAL, Color.argb(Math.round(Math.max(18, (dist == 1 ? 98 : 54)) * panelAlpha), 232, 240, 255), Paint.Align.LEFT);
                     canvas.drawText(ellipsize(line.translation, maxW), baseX, y + 36, tp);
                 }
             }
         }
     }
 
-    private void drawActiveKaraokeLine(Canvas canvas, Models.LyricLine line, long posMs, float x, float y, float maxW) {
+    private void drawActiveKaraokeLine(Canvas canvas, Models.LyricLine line, long posMs, float x, float y, float maxW, float panelAlpha) {
         final float origX = x;
         final float origY = y;
-        setText(45, Typeface.BOLD, Color.argb(95, 255, 255, 255), Paint.Align.LEFT);
+        setText(45, Typeface.BOLD, Color.argb(Math.round(95f * panelAlpha), 255, 255, 255), Paint.Align.LEFT);
         String fullText = line.text;
         float fullWidth = tp.measureText(fullText);
         float scale = fullWidth > maxW ? (maxW / fullWidth) : 1f;
@@ -4015,26 +4203,28 @@ final class CodaTvView extends View {
             highlightX = x + fullWidth * f;
         }
 
-        tp.setColor(Color.argb(96, 255, 255, 255));
+        tp.setColor(Color.argb(Math.round(96f * panelAlpha), 255, 255, 255));
         tp.clearShadowLayer();
         canvas.drawText(fullText, x, y, tp);
 
         canvas.save();
         canvas.clipRect(x - 12, y - 64, highlightX + 2, y + 26);
-        tp.setColor(Color.WHITE);
-        tp.setShadowLayer(16f, 0f, 0f, withAlpha(curAccent, 210));
+        tp.setColor(Color.argb(Math.round(255f * panelAlpha), 255, 255, 255));
+        if (panelAlpha >= 0.96f) {
+            tp.setShadowLayer(16f, 0f, 0f, withAlpha(curAccent, 210));
+        }
         canvas.drawText(fullText, x, y, tp);
         tp.clearShadowLayer();
         canvas.restore();
         canvas.restore();
 
         if (!line.translation.isEmpty()) {
-            setText(25, Typeface.NORMAL, Color.argb(215, 240, 246, 255), Paint.Align.LEFT);
+            setText(25, Typeface.NORMAL, Color.argb(Math.round(215f * panelAlpha), 240, 246, 255), Paint.Align.LEFT);
             canvas.drawText(ellipsize(line.translation, maxW), origX, origY + 44, tp);
         }
     }
 
-    private void drawAtmosphereColumn(Canvas canvas, float dt, boolean playing, long posMs) {
+    private void drawAtmosphereColumn(Canvas canvas, float dt, boolean playing, long posMs, float panelAlpha) {
         if (playing) {
             vinylAngle = (vinylAngle + dt * 36f) % 360f;
         }
@@ -4278,9 +4468,15 @@ final class CodaTvView extends View {
             canvas.drawRoundRect(bx, baseLineY - bh, bx + barW, baseLineY, barW / 2f, barW / 2f, pFill);
         }
 
+        if (panelAlpha < 0.985f) {
+            pFill.setShader(null);
+            pFill.setColor(MotionKit.scaleAlpha(curDeep, 1f - panelAlpha));
+            canvas.drawRect(stage, pFill);
+        }
+
         canvas.restore();
 
-        pStroke.setColor(rightFocused ? Color.WHITE : Color.argb(68, 255, 255, 255));
+        pStroke.setColor(MotionKit.scaleAlpha(rightFocused ? Color.WHITE : Color.argb(68, 255, 255, 255), panelAlpha));
         pStroke.setStrokeWidth(rightFocused ? 3.2f : 1.6f);
         canvas.drawRoundRect(stage, 32, 32, pStroke);
 
@@ -4290,32 +4486,34 @@ final class CodaTvView extends View {
         if (!lines.isEmpty()) {
             int activeIdx = Math.max(0, LyricEngine.findActiveIndex(lines, posMs));
             Models.LyricLine curLine = lines.get(activeIdx);
-            setText(30, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
-            tp.setShadowLayer(14f, 0f, 0f, withAlpha(curAccent, 210));
+            setText(30, Typeface.BOLD, Color.argb(Math.round(255f * panelAlpha), 255, 255, 255), Paint.Align.CENTER);
+            if (panelAlpha >= 0.96f) {
+                tp.setShadowLayer(14f, 0f, 0f, withAlpha(curAccent, 210));
+            }
             canvas.drawText(ellipsize(curLine.text, 960), centerStageX, 864, tp);
             tp.clearShadowLayer();
 
             String secondLine = !curLine.translation.isEmpty() ? curLine.translation
                 : (activeIdx + 1 < lines.size() ? lines.get(activeIdx + 1).text : "");
             if (!secondLine.isEmpty()) {
-                setText(19, Typeface.NORMAL, Color.argb(160, 224, 234, 252), Paint.Align.CENTER);
+                setText(19, Typeface.NORMAL, Color.argb(Math.round(160f * panelAlpha), 224, 234, 252), Paint.Align.CENTER);
                 canvas.drawText(ellipsize(secondLine, 940), centerStageX, 906, tp);
             }
         } else {
-            setText(24, Typeface.BOLD, Color.argb(200, 235, 242, 255), Paint.Align.CENTER);
+            setText(24, Typeface.BOLD, Color.argb(Math.round(200f * panelAlpha), 235, 242, 255), Paint.Align.CENTER);
             canvas.drawText(cur == null ? "" : ellipsize(cur.name + "  ·  " + cur.artist, 940), centerStageX, 872, tp);
         }
 
-        setText(15, Typeface.NORMAL, Color.argb(150, 200, 216, 244), Paint.Align.CENTER);
+        setText(15, Typeface.NORMAL, Color.argb(Math.round(150f * panelAlpha), 200, 216, 244), Paint.Align.CENTER);
         String styleLabel = atmosphereStyle == 0 ? "黑胶唱机氛围" : "大画幅写真氛围";
         canvas.drawText("当前：" + styleLabel + "  ·  按 ↑ 进入后按 OK 切换视觉风格  ·  → 切换右侧视图", centerStageX, 964, tp);
     }
 
-    private void drawCommentsColumn(Canvas canvas) {
-        setText(24, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+    private void drawCommentsColumn(Canvas canvas, float panelAlpha) {
+        setText(24, Typeface.BOLD, Color.argb(Math.round(255f * panelAlpha), 255, 255, 255), Paint.Align.LEFT);
         canvas.drawText("精彩热评 (" + currentComments.size() + ")", 816, 174, tp);
         if (currentComments.isEmpty()) {
-            setText(21, Typeface.NORMAL, Color.argb(165, 224, 232, 248), Paint.Align.LEFT);
+            setText(21, Typeface.NORMAL, Color.argb(Math.round(165f * panelAlpha), 224, 232, 248), Paint.Align.LEFT);
             canvas.drawText("正在加载热评或暂无评论", 816, 248, tp);
             return;
         }
@@ -4336,7 +4534,7 @@ final class CodaTvView extends View {
             if (edgeA <= 0.01f) continue;
 
             npCommentsMotion.evaluate(idx, idx - start, frameNowMs, 26f, 25, 38, tmpMotion3);
-            float a = tmpMotion3[0] * edgeA;
+            float a = tmpMotion3[0] * edgeA * panelAlpha;
             if (a <= 0.01f) continue;
             float cy = baseCy + tmpMotion3[1];
 
@@ -4370,17 +4568,17 @@ final class CodaTvView extends View {
         canvas.restore();
     }
 
-    private void drawQueueColumn(Canvas canvas) {
-        setText(24, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+    private void drawQueueColumn(Canvas canvas, float panelAlpha) {
+        setText(24, Typeface.BOLD, Color.argb(Math.round(255f * panelAlpha), 255, 255, 255), Paint.Align.LEFT);
         canvas.drawText("播放队列 (" + currentQueue.size() + ")", 816, 174, tp);
         if (currentQueue.isEmpty()) {
-            setText(21, Typeface.NORMAL, Color.argb(165, 224, 232, 248), Paint.Align.LEFT);
+            setText(21, Typeface.NORMAL, Color.argb(Math.round(165f * panelAlpha), 224, 232, 248), Paint.Align.LEFT);
             canvas.drawText("播放队列为空", 816, 248, tp);
             return;
         }
         drawTrackTable(canvas, currentQueue, 812, 198, 1004, 810,
             focusZone == FocusZone.NOW_PLAYING_RIGHT, npRightFocusIdx, queueScroll, true,
-            npQueueMotion, "npq");
+            npQueueMotion, "npq", panelAlpha);
     }
 
     // ---- Multi-Platform QR Login Modal (Weighty Spring Panel + Elastic 4-Platform Tabs) ----
@@ -6461,10 +6659,6 @@ final class CodaTvView extends View {
     }
 
     private void drawRoundedBitmap(Canvas canvas, Bitmap bmp, RectF dst, float radius) {
-        canvas.save();
-        clipPath.reset();
-        clipPath.addRoundRect(dst, radius, radius, Path.Direction.CW);
-        canvas.clipPath(clipPath);
         int bw = bmp.getWidth();
         int bh = bmp.getHeight();
         float dstRatio = dst.width() / Math.max(1f, dst.height());
@@ -6478,8 +6672,16 @@ final class CodaTvView extends View {
             int top = (bh - cropH) / 2;
             tmpSrcRect.set(0, top, bw, top + cropH);
         }
-        canvas.drawBitmap(bmp, tmpSrcRect, dst, pBitmap);
-        canvas.restore();
+        if (radius > 0.5f) {
+            canvas.save();
+            clipPath.reset();
+            clipPath.addRoundRect(dst, radius, radius, Path.Direction.CW);
+            canvas.clipPath(clipPath);
+            canvas.drawBitmap(bmp, tmpSrcRect, dst, pBitmap);
+            canvas.restore();
+        } else {
+            canvas.drawBitmap(bmp, tmpSrcRect, dst, pBitmap);
+        }
     }
 
     private void setText(float size, int style, int color, Paint.Align align) {
