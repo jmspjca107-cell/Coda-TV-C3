@@ -388,7 +388,10 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         }
         tvView.openPlaylistDetail(playlist);
         if (!playlist.coverUrl.isEmpty()) loadCoverAsync(playlist.coverUrl);
-        client.fetchPlaylistTracks(playlist, new MultiPlatformClient.Callback<List<Models.Track>>() {
+        if (playlist.id != null && playlist.id.startsWith("qishui_mode:")) {
+            client.setQishuiFeedMode(Models.QishuiFeedMode.fromId(playlist.id.substring("qishui_mode:".length())));
+        }
+        client.fetchPlaylistTracks(playlist, false, new MultiPlatformClient.Callback<List<Models.Track>>() {
             @Override
             public void onSuccess(List<Models.Track> value) {
                 if (destroyed) return;
@@ -399,6 +402,55 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             @Override
             public void onError(String message) {
                 if (!destroyed) tvView.showToast("歌单曲目加载失败：" + message);
+            }
+        });
+    }
+
+    @Override
+    public void onOpenQqGuessYouLike() {
+        Models.Playlist guess = new Models.Playlist(
+            "qq_guess", Models.Platform.QQ,
+            "QQ音乐 · 猜你喜欢",
+            qqLoggedIn ? "QQ 官方为你实时推荐 · 可随时换一批" : "QQ 官方实时推荐电台 · 登录更懂你",
+            "", 30, 0, "radar", null
+        );
+        onOpenPlaylist(guess);
+    }
+
+    @Override
+    public void onOpenQishuiModeFeed(Models.QishuiFeedMode mode) {
+        Models.QishuiFeedMode safe = mode == null ? Models.QishuiFeedMode.DEFAULT : mode;
+        client.setQishuiFeedMode(safe);
+        Models.Playlist pl = new Models.Playlist(
+            safe.playlistId(), Models.Platform.QISHUI,
+            "汽水音乐 · " + safe.label,
+            safe.description + " · 顶部可切换 默认/新鲜/DJ/国风",
+            "", 24, 0, "qishui_mode", null
+        );
+        tvView.showToast("已切换汽水官方「" + safe.label + "」实时拉取中...");
+        onOpenPlaylist(pl);
+    }
+
+    @Override
+    public void onRefreshPlaylistDetail(Models.Playlist playlist) {
+        if (playlist == null) return;
+        tvView.setDetailLoading(playlist);
+        tvView.showToast("正在实时刷新最新推荐曲目...");
+        client.fetchPlaylistTracks(playlist, true, new MultiPlatformClient.Callback<List<Models.Track>>() {
+            @Override
+            public void onSuccess(List<Models.Track> value) {
+                if (destroyed) return;
+                tvView.setDetailTracks(playlist, value);
+                prefetchTrackCovers(value);
+                tvView.showToast("已实时更新 " + value.size() + " 首新推荐");
+            }
+
+            @Override
+            public void onError(String message) {
+                if (!destroyed) {
+                    tvView.setDetailTracks(playlist, new ArrayList<>());
+                    tvView.showToast("实时刷新失败：" + message);
+                }
             }
         });
     }

@@ -90,6 +90,8 @@ final class MultiPlatformClient {
     private static final String KEY_AUTO_LOCK_ENABLED = "auto_lock_enabled";
     private static final String KEY_AUTO_LOCK_SEC = "auto_lock_idle_sec"; // 30, 60, 120(default), 180, 300, 600
     private static final String KEY_LOCK_BURN_IN_ORBIT = "lock_burn_in_orbit";
+    private static final String KEY_QISHUI_FEED_MODE = "qishui_feed_mode_v1";
+    private static final String KEY_ACCOUNT_TASTE_ARTISTS = "account_taste_artists_v1";
     private static final String KUGOU_WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
     private static final String KEY_SOURCE_MODE = "source_mode";
     private static final String KEY_STARTUP_PAGE = "startup_page";
@@ -347,6 +349,52 @@ final class MultiPlatformClient {
 
     void setAutoLockEnabled(boolean enabled) {
         prefs.edit().putBoolean(KEY_AUTO_LOCK_ENABLED, enabled).apply();
+    }
+
+    Models.QishuiFeedMode getQishuiFeedMode() {
+        return Models.QishuiFeedMode.fromId(prefs.getString(KEY_QISHUI_FEED_MODE, Models.QishuiFeedMode.DEFAULT.id));
+    }
+
+    void setQishuiFeedMode(Models.QishuiFeedMode mode) {
+        Models.QishuiFeedMode safe = mode == null ? Models.QishuiFeedMode.DEFAULT : mode;
+        prefs.edit().putString(KEY_QISHUI_FEED_MODE, safe.id).apply();
+    }
+
+    void recordAccountTasteSeeds(List<Models.Track> tracks) {
+        if (tracks == null || tracks.isEmpty()) return;
+        Map<String, Integer> freq = new LinkedHashMap<>();
+        int cap = Math.min(80, tracks.size());
+        for (int i = 0; i < cap; i++) {
+            Models.Track t = tracks.get(i);
+            String a = primaryArtistOf(t == null ? "" : t.artist);
+            if (isValidArtistSeed(a)) {
+                Integer c = freq.get(a);
+                freq.put(a, (c == null ? 0 : c) + 1);
+            }
+        }
+        if (freq.isEmpty()) return;
+        List<Map.Entry<String, Integer>> sorted = new ArrayList<>(freq.entrySet());
+        Collections.sort(sorted, (a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        JSONArray arr = new JSONArray();
+        for (int i = 0; i < Math.min(18, sorted.size()); i++) {
+            arr.put(sorted.get(i).getKey());
+        }
+        prefs.edit().putString(KEY_ACCOUNT_TASTE_ARTISTS, arr.toString()).apply();
+    }
+
+    private List<String> loadAccountTasteSeeds() {
+        List<String> out = new ArrayList<>();
+        String raw = prefs.getString(KEY_ACCOUNT_TASTE_ARTISTS, "");
+        if (raw == null || raw.isEmpty()) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                String s = arr.optString(i, "").trim();
+                if (isValidArtistSeed(s)) out.add(s);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     int getAutoLockDurationSec() {
@@ -968,6 +1016,7 @@ final class MultiPlatformClient {
     private int parseQishuiMediaResources(JSONObject res, List<Models.Track> out, Set<String> seenTrackIds) {
         if (res == null) return 0;
         JSONArray media = res.optJSONArray("media_resources");
+        if (media == null) media = res.optJSONArray("items");
         if (media == null && res.optJSONObject("playlist") != null) {
             media = res.optJSONObject("playlist").optJSONArray("media_resources");
         }
@@ -1552,8 +1601,9 @@ final class MultiPlatformClient {
     }
 
     /**
-     * Extracts top favorite artist seeds weighted by user's liked songs (3x) and recent listening
-     * history (2x), so NetEase & QQ recommendations genuinely reflect the user's personal taste!
+     * Extracts top favorite artist seeds weighted by user's liked songs (3x), synced account liked
+     * playlists (3x), and recent listening history (2x), so NetEase & QQ recommendations genuinely
+     * reflect the user's personal taste!
      */
     private List<String> extractTasteSeedArtists(java.util.Random rand) {
         Map<String, Integer> scores = new LinkedHashMap<>();
@@ -1563,6 +1613,10 @@ final class MultiPlatformClient {
                 Integer cur = scores.get(a);
                 scores.put(a, (cur == null ? 0 : cur) + 3);
             }
+        }
+        for (String a : loadAccountTasteSeeds()) {
+            Integer cur = scores.get(a);
+            scores.put(a, (cur == null ? 0 : cur) + 3);
         }
         List<Models.Track> recent = getRecentTracks();
         for (int i = 0; i < Math.min(30, recent.size()); i++) {
@@ -1673,33 +1727,122 @@ final class MultiPlatformClient {
 
     private List<Models.Playlist> fetchQqRecommendedPlaylistsSync() {
         java.util.Random rand = new java.util.Random(System.currentTimeMillis() ^ 0x9E3779B97F4A7C15L);
+        List<Models.Playlist> pinned = new ArrayList<>();
+        List<Models.Playlist> officialCustom = new ArrayList<>();
         List<Models.Playlist> tasteOut = new ArrayList<>();
         List<Models.Playlist> discoverOut = new ArrayList<>();
         Set<String> seen = new HashSet<>();
 
-        // 1. Taste-seeded QQ Music playlists based on user's liked songs & recent listening history!
+        // 0. Always pin QQ Music Official Live「猜你喜欢」right at the top of QQ recommendations!
+        pinned.add(new Models.Playlist(
+            "qq_guess", Models.Platform.QQ,
+            "QQ音乐 · 猜你喜欢", "QQ 官方实时推荐 · 每次进入换新歌",
+            "", 30, 0, "radar", null
+        ));
+        seen.add("qq_guess");
+
+        // 1. Official QQ Personalized Recommendation Feed (music.playlist.PlaylistSquare / GetRecommendFeed)
+        //    + Official QQ Hot Curated Playlists (playlist.HotRecommendServer / get_hot_recommend) in 1 call!
+        fetchQqOfficialRecommendFeedInto(officialCustom, discoverOut, seen);
+
+        // 2. Taste-seeded QQ Music playlists based on user's liked songs & recent listening history!
         List<String> seeds = extractTasteSeedArtists(rand);
         for (int s = 0; s < Math.min(2, seeds.size()); s++) {
             String artist = seeds.get(s);
-            searchQqPlaylistsInto(artist, 8, "因你喜欢「" + artist + "」推荐", tasteOut, seen, rand);
+            searchQqPlaylistsInto(artist, 8, "因你喜欢「" + artist + "」定制", tasteOut, seen, rand);
         }
 
-        // 2. Complement with rotated curated QQ Music playlists so Home is always fresh & rich!
-        int[] catIds = {10000000, 165, 167, 6, 71, 3056, 146, 148};
-        int chosenCat = catIds[rand.nextInt(catIds.length)];
-        int sortId = rand.nextBoolean() ? 5 : 2;
-        int sin = rand.nextInt(7) * 15;
-        fetchQqTagPageInto(chosenCat, sortId, sin, sin + 19, discoverOut, seen);
-        if (discoverOut.size() < 10) {
-            int fallbackSin = rand.nextInt(8) * 15;
-            fetchQqTagPageInto(10000000, 5, fallbackSin, fallbackSin + 19, discoverOut, seen);
+        // 3. Complement with rotated curated QQ Music playlists so Home is always fresh & rich!
+        if (officialCustom.size() + discoverOut.size() < 12) {
+            int[] catIds = {10000000, 165, 167, 6, 71, 3056, 146, 148};
+            int chosenCat = catIds[rand.nextInt(catIds.length)];
+            int sortId = rand.nextBoolean() ? 5 : 2;
+            int sin = rand.nextInt(6) * 15;
+            fetchQqTagPageInto(chosenCat, sortId, sin, sin + 19, discoverOut, seen);
         }
 
+        Collections.shuffle(officialCustom, rand);
         Collections.shuffle(tasteOut, rand);
         Collections.shuffle(discoverOut, rand);
-        List<Models.Playlist> merged = new ArrayList<>(tasteOut);
+        List<Models.Playlist> merged = new ArrayList<>(pinned);
+        merged.addAll(tasteOut);
+        merged.addAll(officialCustom);
         merged.addAll(discoverOut);
         return merged.size() > 16 ? new ArrayList<>(merged.subList(0, 16)) : merged;
+    }
+
+    private void fetchQqOfficialRecommendFeedInto(
+        List<Models.Playlist> personalOut, List<Models.Playlist> hotOut, Set<String> seen
+    ) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("comm", new JSONObject()
+                .put("ct", 24)
+                .put("cv", 0)
+                .put("uin", isQqLoggedIn() ? getQqUin() : "0"));
+            payload.put("u_rec", new JSONObject()
+                .put("module", "music.playlist.PlaylistSquare")
+                .put("method", "GetRecommendFeed")
+                .put("param", new JSONObject().put("From", 0).put("Size", 16)));
+            payload.put("hot_rec", new JSONObject()
+                .put("module", "playlist.HotRecommendServer")
+                .put("method", "get_hot_recommend")
+                .put("param", new JSONObject().put("async", 1).put("cmd", 2)));
+
+            Map<String, String> headers = mapOf("Referer", "https://y.qq.com/");
+            if (isQqLoggedIn()) headers.put("Cookie", qqCookieHeader());
+            JSONObject res = postJson(QQ_MUSICU, payload.toString(), headers);
+
+            // Parse u_rec -> Official Personalized Recommend Feed
+            JSONObject uRec = res.optJSONObject("u_rec");
+            JSONObject uData = uRec == null ? null : uRec.optJSONObject("data");
+            JSONArray uList = uData == null ? null : uData.optJSONArray("List");
+            if (uList != null) {
+                for (int i = 0; i < uList.length(); i++) {
+                    JSONObject item = uList.optJSONObject(i);
+                    JSONObject plObj = item == null ? null : item.optJSONObject("Playlist");
+                    JSONObject basic = plObj == null ? null : plObj.optJSONObject("basic");
+                    if (basic == null) continue;
+                    String tid = String.valueOf(basic.optLong("tid", 0L));
+                    if (tid.equals("0") || !seen.add(tid)) continue;
+                    String title = htmlDecode(optCleanString(basic, "title"));
+                    JSONObject covObj = basic.optJSONObject("cover");
+                    String cover = covObj == null ? "" : optCleanString(covObj, "default_url");
+                    if (cover.isEmpty() && covObj != null) cover = optCleanString(covObj, "medium_url");
+                    if (cover.isEmpty()) cover = optCleanString(basic, "cover");
+                    long listen = basic.optLong("play_cnt", 0L);
+                    int cnt = basic.optInt("song_cnt", 0);
+                    personalOut.add(new Models.Playlist(
+                        tid, Models.Platform.QQ,
+                        title.isEmpty() ? "QQ 官方定制歌单" : title,
+                        isQqLoggedIn() ? "QQ 官方为你定制" : "QQ 官方个性推荐",
+                        cover, cnt, listen, "recommended", null
+                    ));
+                }
+            }
+
+            // Parse hot_rec -> Official Editorial Recommended Playlists
+            JSONObject hRec = res.optJSONObject("hot_rec");
+            JSONObject hData = hRec == null ? null : hRec.optJSONObject("data");
+            JSONArray vHot = hData == null ? null : hData.optJSONArray("v_hot");
+            if (vHot != null) {
+                for (int i = 0; i < vHot.length(); i++) {
+                    JSONObject item = vHot.optJSONObject(i);
+                    if (item == null) continue;
+                    String cid = String.valueOf(item.optLong("content_id", 0L));
+                    if (cid.equals("0") || !seen.add(cid)) continue;
+                    String title = htmlDecode(optCleanString(item, "title"));
+                    String cover = optCleanString(item, "cover");
+                    long listen = item.optLong("listen_num", 0L);
+                    hotOut.add(new Models.Playlist(
+                        cid, Models.Platform.QQ,
+                        title.isEmpty() ? "QQ音乐精选歌单" : title,
+                        "QQ 编辑精选定制", cover, 0, listen, "recommended", null
+                    ));
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void searchQqPlaylistsInto(
@@ -1786,16 +1929,28 @@ final class MultiPlatformClient {
     }
 
     private List<Models.Playlist> fetchQishuiRecommendedPlaylistsSync() {
+        List<Models.Playlist> modeCards = new ArrayList<>();
         List<Models.Playlist> personal = new ArrayList<>();
         List<Models.Playlist> discover = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
+
+        // 0. Always expose the 4 Official Qishui Live Feed Modes (默认模式 / 新鲜模式 / DJ模式 / 国风)!
+        for (Models.QishuiFeedMode m : Models.QishuiFeedMode.values()) {
+            String pid = m.playlistId();
+            seenIds.add(pid);
+            modeCards.add(new Models.Playlist(
+                pid, Models.Platform.QISHUI,
+                "汽水 · " + m.label, m.description,
+                "", 24, 0, "qishui_mode", null
+            ));
+        }
 
         // 1. Logged-in personalized Qishui recommended playlists (unsigned Cookie-only endpoint!)
         if (isQishuiLoggedIn()) {
             try {
                 String url = "https://api.qishui.com/luna/me/playlist/recommend?" + qishuiMobileQuery();
                 JSONObject res = getJson(url, qishuiMobileHeaders(true));
-                parseQishuiPlaylistArray(res.optJSONArray("playlists"), personal, seenIds, "汽水个性推荐");
+                parseQishuiPlaylistArray(res.optJSONArray("playlists"), personal, seenIds, "汽水个性定制");
             } catch (Exception ignored) {
             }
         }
@@ -1815,7 +1970,7 @@ final class MultiPlatformClient {
                         JSONObject resObj = resources.optJSONObject(r);
                         JSONObject ent = resObj == null ? null : resObj.optJSONObject("entity");
                         JSONObject pl = ent == null ? null : ent.optJSONObject("playlist");
-                        if (pl != null) addQishuiPlaylistObject(pl, discover, seenIds, "汽水音乐精选");
+                        if (pl != null) addQishuiPlaylistObject(pl, discover, seenIds, "汽水每日精选");
                     }
                 }
             }
@@ -1824,7 +1979,8 @@ final class MultiPlatformClient {
         java.util.Random rand = new java.util.Random(System.currentTimeMillis() ^ 0x4CF5AD432745937FL);
         Collections.shuffle(personal, rand);
         Collections.shuffle(discover, rand);
-        List<Models.Playlist> out = new ArrayList<>(personal);
+        List<Models.Playlist> out = new ArrayList<>(modeCards);
+        out.addAll(personal);
         out.addAll(discover);
         return out.size() > 16 ? new ArrayList<>(out.subList(0, 16)) : out;
     }
@@ -1885,29 +2041,59 @@ final class MultiPlatformClient {
         });
     }
 
+    static boolean isDynamicFeedPlaylist(Models.Playlist playlist) {
+        if (playlist == null || playlist.id == null) return false;
+        String id = playlist.id;
+        return "qq_radar".equals(id)
+            || "qq_guess".equals(id)
+            || "qishui_radar".equals(id)
+            || "daily".equals(id)
+            || id.startsWith("qishui_mode:")
+            || ("3136952023".equals(id) && playlist.platform == Models.Platform.NETEASE);
+    }
+
+    static boolean isQishuiModePlaylist(Models.Playlist playlist) {
+        if (playlist == null || playlist.id == null) return false;
+        return "qishui_radar".equals(playlist.id) || playlist.id.startsWith("qishui_mode:");
+    }
+
     void fetchPlaylistTracks(Models.Playlist playlist, Callback<List<Models.Track>> cb) {
+        fetchPlaylistTracks(playlist, false, cb);
+    }
+
+    void fetchPlaylistTracks(Models.Playlist playlist, boolean forceRefresh, Callback<List<Models.Track>> cb) {
         if (playlist == null) {
             cb.onSuccess(Collections.emptyList());
             return;
         }
-        if (!playlist.preloadedTracks.isEmpty()) {
+        boolean dynamic = isDynamicFeedPlaylist(playlist);
+        if (!forceRefresh && !dynamic && !playlist.preloadedTracks.isEmpty()) {
             cb.onSuccess(new ArrayList<>(playlist.preloadedTracks));
             return;
         }
         String cacheKey = playlist.platform.id + ":" + playlist.id;
-        CachedTracks cached = playlistTracksCache.get(cacheKey);
-        if (cached != null && (SystemClock.uptimeMillis() - cached.savedAtMs) < 300_000L && !cached.tracks.isEmpty()) {
-            cb.onSuccess(new ArrayList<>(cached.tracks));
-            return;
+        if (!forceRefresh && !dynamic) {
+            CachedTracks cached = playlistTracksCache.get(cacheKey);
+            if (cached != null && (SystemClock.uptimeMillis() - cached.savedAtMs) < 300_000L && !cached.tracks.isEmpty()) {
+                cb.onSuccess(new ArrayList<>(cached.tracks));
+                return;
+            }
         }
         run(cb, () -> {
             List<Models.Track> result;
-            if ("qq_radar".equals(playlist.id)) {
+            if ("qq_guess".equals(playlist.id)) {
+                result = fetchQqGuessYouLikeSync();
+            } else if ("qq_radar".equals(playlist.id)) {
                 result = fetchQqPersonalRadarSync();
             } else if ("qishui_radar".equals(playlist.id)) {
-                result = fetchQishuiPersonalRadarSync();
+                result = fetchQishuiFeedTracksSync(getQishuiFeedMode());
+            } else if (playlist.id.startsWith("qishui_mode:")) {
+                Models.QishuiFeedMode mode = Models.QishuiFeedMode.fromId(playlist.id.substring("qishui_mode:".length()));
+                result = fetchQishuiFeedTracksSync(mode);
+            } else if ("daily".equals(playlist.id)) {
+                result = fetchDailyOrHotSongsSync();
             } else if ("3136952023".equals(playlist.id) && playlist.platform == Models.Platform.NETEASE) {
-                result = fetchNeteasePersonalRadarSync();
+                result = fetchNeteasePersonalRadarSync(forceRefresh);
             } else if (playlist.platform == Models.Platform.QQ) {
                 result = fetchQqPlaylistTracksSync(playlist.id);
             } else if (playlist.platform == Models.Platform.QISHUI) {
@@ -1924,26 +2110,112 @@ final class MultiPlatformClient {
                 result = parseNeteaseSongs(tracks);
             }
             if (result != null && !result.isEmpty()) {
-                playlistTracksCache.put(cacheKey, new CachedTracks(result, SystemClock.uptimeMillis()));
+                if (!dynamic) {
+                    playlistTracksCache.put(cacheKey, new CachedTracks(result, SystemClock.uptimeMillis()));
+                }
+                if (playlist.name != null && (playlist.name.contains("喜欢") || playlist.subtitle.contains("红心"))) {
+                    recordAccountTasteSeeds(result);
+                }
             }
             return result == null ? Collections.emptyList() : result;
         });
     }
 
-    // ---- 3-Platform Personal Radars (QQ 私人雷达 / 网易云 私人雷达 / 汽水 私人雷达) ----
+    // ---- 3-Platform Live Real-Time Radars + QQ Guess You Like + Qishui Official 4 Modes ----
 
-    private List<Models.Track> fetchQqPersonalRadarSync() {
+    /**
+     * QQ Music Official Live「猜你喜欢」Radio (pf.radiosvr / GetRadiosonglist, id=99):
+     * Calls QQ's real-time personalized radio server with QQ Cookie when logged in, returning a
+     * fresh live batch every single time it is opened or refreshed!
+     */
+    private List<Models.Track> fetchQqGuessYouLikeSync() {
         List<Models.Track> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        // Fetch QQ 流行指数榜 (topid=4) & 新歌榜 (topid=27) in parallel for fast, rich QQ radar!
-        Future<List<Models.Track>> f4 = subExecutor.submit(() -> fetchQqToplistSync(4, 24));
-        Future<List<Models.Track>> f27 = subExecutor.submit(() -> fetchQqToplistSync(27, 16));
-        List<Models.Track> list4 = safeFuture(f4, Collections.emptyList(), 6);
-        List<Models.Track> list27 = safeFuture(f27, Collections.emptyList(), 6);
-        int max = Math.max(list4.size(), list27.size());
-        for (int i = 0; i < max; i++) {
-            if (i < list4.size() && seen.add(list4.get(i).id)) out.add(list4.get(i));
-            if (i < list27.size() && seen.add(list27.get(i).id)) out.add(list27.get(i));
+        fetchQqRadioBatchInto(99, 1, 25, out, seen);
+        if (out.size() < 20) {
+            fetchQqRadioBatchInto(99, 0, 20, out, seen);
+        }
+        if (out.size() < 10) {
+            // Fallback to QQ Hot New if network/radio momentarily returns thin batch
+            for (Models.Track t : fetchQqToplistSync(4, 20)) {
+                if (seen.add(t.id)) out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private void fetchQqRadioBatchInto(int radioId, int firstPlay, int num, List<Models.Track> out, Set<String> seen) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("comm", new JSONObject()
+                .put("ct", 24)
+                .put("cv", 0)
+                .put("uin", isQqLoggedIn() ? getQqUin() : "0"));
+            payload.put("guess", new JSONObject()
+                .put("module", "pf.radiosvr")
+                .put("method", "GetRadiosonglist")
+                .put("param", new JSONObject()
+                    .put("id", radioId)
+                    .put("firstplay", firstPlay)
+                    .put("num", num)));
+            Map<String, String> headers = mapOf("Referer", "https://y.qq.com/");
+            if (isQqLoggedIn()) headers.put("Cookie", qqCookieHeader());
+            JSONObject res = postJson(QQ_MUSICU, payload.toString(), headers);
+            JSONObject guess = res.optJSONObject("guess");
+            JSONObject data = guess == null ? null : guess.optJSONObject("data");
+            JSONArray list = data == null ? null : data.optJSONArray("track_list");
+            if (list == null) return;
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                String mid = optCleanString(item, "mid");
+                if (mid.isEmpty()) mid = optCleanString(item, "songmid");
+                if (mid.isEmpty()) continue;
+                String tid = "qq:" + mid;
+                if (!seen.add(tid)) continue;
+                String name = optCleanString(item, "title");
+                if (name.isEmpty()) name = optCleanString(item, "name");
+                JSONArray singers = item.optJSONArray("singer");
+                StringBuilder artistSb = new StringBuilder();
+                if (singers != null) {
+                    for (int s = 0; s < singers.length(); s++) {
+                        JSONObject sg = singers.optJSONObject(s);
+                        String sn = sg == null ? "" : optCleanString(sg, "name");
+                        if (sn.isEmpty()) continue;
+                        if (artistSb.length() > 0) artistSb.append(" / ");
+                        artistSb.append(sn);
+                    }
+                }
+                JSONObject alb = item.optJSONObject("album");
+                String albumName = alb == null ? "" : optCleanString(alb, "name");
+                String albumMid = alb == null ? "" : optCleanString(alb, "mid");
+                String cover = albumMid.isEmpty() ? "" :
+                    "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMid + ".jpg";
+                long durMs = item.optLong("interval", 0) * 1000L;
+                out.add(new Models.Track(
+                    tid, Models.Platform.QQ, mid,
+                    name.isEmpty() ? "未知歌曲" : name,
+                    artistSb.length() == 0 ? "未知歌手" : artistSb.toString(),
+                    albumName, cover, durMs, 0, albumMid, null
+                ));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private List<Models.Track> fetchQqPersonalRadarSync() {
+        // Real-time QQ Personalized Radio (id=99) — genuinely refreshes live every open!
+        List<Models.Track> out = fetchQqGuessYouLikeSync();
+        if (out.size() >= 18) return out;
+        Set<String> seen = new HashSet<>();
+        for (Models.Track t : out) seen.add(t.id);
+        Future<List<Models.Track>> f4 = subExecutor.submit(() -> fetchQqToplistSync(4, 16));
+        Future<List<Models.Track>> f27 = subExecutor.submit(() -> fetchQqToplistSync(27, 12));
+        for (Models.Track t : safeFuture(f4, Collections.emptyList(), 6)) {
+            if (seen.add(t.id)) out.add(t);
+        }
+        for (Models.Track t : safeFuture(f27, Collections.emptyList(), 6)) {
+            if (seen.add(t.id)) out.add(t);
         }
         return out;
     }
@@ -1991,9 +2263,24 @@ final class MultiPlatformClient {
         return out;
     }
 
-    private List<Models.Track> fetchNeteasePersonalRadarSync() {
+    private List<Models.Track> fetchNeteasePersonalRadarSync(boolean shuffleRefresh) {
         List<Models.Track> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        boolean loggedIn = neteaseCookie().contains("MUSIC_U=");
+        // When user explicitly taps refresh & is logged in, prepend live Personal FM songs first!
+        if (shuffleRefresh && loggedIn) {
+            try {
+                for (int r = 0; r < 2; r++) {
+                    JSONObject fm = postNetease(NETEASE_API + "/v1/radio/get", mapOf(
+                        "timestamp", String.valueOf(System.currentTimeMillis() + r)
+                    ), true).json;
+                    for (Models.Track t : parseNeteaseSongs(fm.optJSONArray("data"))) {
+                        if (seen.add(t.id)) out.add(t);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
         try {
             JSONObject res = postNetease(NETEASE_API + "/v6/playlist/detail", mapOf(
                 "id", "3136952023",
@@ -2002,12 +2289,14 @@ final class MultiPlatformClient {
                 "timestamp", String.valueOf(System.currentTimeMillis())
             ), true).json;
             JSONObject pl = res.optJSONObject("playlist");
-            for (Models.Track t : parseNeteaseSongs(pl == null ? null : pl.optJSONArray("tracks"))) {
+            List<Models.Track> radar = parseNeteaseSongs(pl == null ? null : pl.optJSONArray("tracks"));
+            if (shuffleRefresh) Collections.shuffle(radar, new java.util.Random(System.currentTimeMillis()));
+            for (Models.Track t : radar) {
                 if (seen.add(t.id)) out.add(t);
             }
         } catch (Exception ignored) {
         }
-        if (out.size() < 15 && !neteaseCookie().isEmpty()) {
+        if (out.size() < 20 && loggedIn) {
             try {
                 JSONObject res = postNetease(NETEASE_API + "/v3/discovery/recommend/songs", mapOf(
                     "timestamp", String.valueOf(System.currentTimeMillis())
@@ -2022,7 +2311,85 @@ final class MultiPlatformClient {
         return out;
     }
 
-    private List<Models.Track> fetchQishuiPersonalRadarSync() {
+    /**
+     * Qishui Music Official Real-Time Feed (/luna/pc/feed/song-tab) matching official Qishui Music modes:
+     * - DEFAULT: 官方默认推荐 (no feed_preference)
+     * - FRESH:   官方新鲜模式 (feed_preference.preference_mode = "fresh")
+     * - DJ:      官方 DJ 模式 (feed_preference.scene_mode_id = 7)
+     * - GUOFENG: 官方国风     (feed_preference.scene_mode_id = 12)
+     */
+    private List<Models.Track> fetchQishuiFeedTracksSync(Models.QishuiFeedMode mode) {
+        Models.QishuiFeedMode safeMode = mode == null ? Models.QishuiFeedMode.DEFAULT : mode;
+        List<Models.Track> out = new ArrayList<>();
+        Set<String> seenTrackIds = new HashSet<>();
+
+        // Pull 2 live batches from official /luna/pc/feed/song-tab so every open/refresh yields 20-30 real-time songs!
+        for (int batch = 0; batch < 2 && out.size() < 24; batch++) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("count", 20);
+                payload.put("is_first_request", batch == 0);
+                if (batch > 0) payload.put("is_did_first_request", true);
+                payload.put("full_media", true);
+
+                // Report recently played Qishui tracks so official feed avoids duplicates!
+                JSONArray played = new JSONArray();
+                int reported = 0;
+                for (Models.Track t : out) {
+                    if (t.platform == Models.Platform.QISHUI && !t.platformId.isEmpty()) {
+                        played.put(new JSONObject()
+                            .put("media_id", t.platformId)
+                            .put("media_type", "track")
+                            .put("duration", Math.max(1000L, t.durationMs)));
+                        if (++reported >= 15) break;
+                    }
+                }
+                if (reported == 0) {
+                    for (Models.Track t : getRecentTracks()) {
+                        if (t != null && t.platform == Models.Platform.QISHUI && !t.platformId.isEmpty()) {
+                            played.put(new JSONObject()
+                                .put("media_id", t.platformId)
+                                .put("media_type", "track")
+                                .put("duration", Math.max(1000L, t.durationMs)));
+                            if (++reported >= 12) break;
+                        }
+                    }
+                }
+                if (played.length() > 0) {
+                    payload.put("played_media", played);
+                }
+
+                if (safeMode.sceneModeId > 0) {
+                    payload.put("feed_preference", new JSONObject().put("scene_mode_id", safeMode.sceneModeId));
+                    payload.put("feed_counts", new JSONObject().put("mix_session_count", 1));
+                } else if (!safeMode.preferenceMode.isEmpty()) {
+                    payload.put("feed_preference", new JSONObject().put("preference_mode", safeMode.preferenceMode));
+                    payload.put("feed_counts", new JSONObject().put("mix_session_count", 1));
+                }
+
+                String url = "https://api.qishui.com/luna/pc/feed/song-tab?" + qishuiPcQuery();
+                Map<String, String> headers = qishuiPcHeaders(true);
+                headers.put("Origin", "https://music.douyin.com");
+                headers.put("Referer", "https://music.douyin.com/");
+                JSONObject res = postJson(url, payload.toString(), headers);
+                int added = parseQishuiMediaResources(res, out, seenTrackIds);
+                if (added == 0) break;
+            } catch (Exception ignored) {
+                break;
+            }
+        }
+
+        // Resilient fallback ONLY if official song-tab was completely unreachable
+        if (out.size() < 8) {
+            List<Models.Track> fallback = fetchQishuiPersonalRadarFallbackSync();
+            for (Models.Track t : fallback) {
+                if (seenTrackIds.add(t.platformId.isEmpty() ? t.id : t.platformId)) out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private List<Models.Track> fetchQishuiPersonalRadarFallbackSync() {
         List<Models.Playlist> seeds = new ArrayList<>();
         Set<String> seenPl = new HashSet<>();
         if (isQishuiLoggedIn()) {
@@ -2033,7 +2400,7 @@ final class MultiPlatformClient {
             } catch (Exception ignored) {
             }
         }
-        if (seeds.size() < 4) {
+        if (seeds.size() < 3) {
             try {
                 String url = "https://api.qishui.com/luna/pc/discover/mix?" + qishuiPcQuery();
                 JSONObject res = postJson(url, "{\"block_type\":\"daily_mix\",\"count\":10}", qishuiPcHeaders(true));
@@ -2055,7 +2422,7 @@ final class MultiPlatformClient {
             }
         }
         List<Future<List<Models.Track>>> futures = new ArrayList<>();
-        int pick = Math.min(4, seeds.size());
+        int pick = Math.min(3, seeds.size());
         for (int i = 0; i < pick; i++) {
             final String pid = seeds.get(i).id;
             futures.add(subExecutor.submit(() -> fetchQishuiPlaylistTracksSync(pid)));
@@ -2065,18 +2432,6 @@ final class MultiPlatformClient {
         for (Future<List<Models.Track>> f : futures) {
             for (Models.Track t : safeFuture(f, Collections.<Models.Track>emptyList(), 6)) {
                 if (seenTracks.add(t.id)) out.add(t);
-            }
-        }
-        // If personal seeds returned too few tracks, top up with Qishui curated playlists
-        if (out.size() < 12) {
-            List<Models.Playlist> recPls = fetchQishuiRecommendedPlaylistsSync();
-            for (int i = 0; i < Math.min(2, recPls.size()) && out.size() < 24; i++) {
-                try {
-                    for (Models.Track t : fetchQishuiPlaylistTracksSync(recPls.get(i).id)) {
-                        if (seenTracks.add(t.id)) out.add(t);
-                    }
-                } catch (Exception ignored) {
-                }
             }
         }
         return out;
@@ -2129,27 +2484,29 @@ final class MultiPlatformClient {
     }
 
     void fetchDailyOrHotSongs(Callback<List<Models.Track>> cb) {
-        run(cb, () -> {
-            if (!neteaseCookie().isEmpty()) {
-                try {
-                    JSONObject res = postNetease(NETEASE_API + "/v3/discovery/recommend/songs", mapOf(
-                        "timestamp", String.valueOf(System.currentTimeMillis())
-                    ), true).json;
-                    JSONObject data = res.optJSONObject("data");
-                    JSONArray daily = data == null ? null : data.optJSONArray("dailySongs");
-                    List<Models.Track> tracks = parseNeteaseSongs(daily);
-                    if (!tracks.isEmpty()) return tracks;
-                } catch (Exception ignored) {
-                }
+        run(cb, this::fetchDailyOrHotSongsSync);
+    }
+
+    private List<Models.Track> fetchDailyOrHotSongsSync() throws Exception {
+        if (!neteaseCookie().isEmpty()) {
+            try {
+                JSONObject res = postNetease(NETEASE_API + "/v3/discovery/recommend/songs", mapOf(
+                    "timestamp", String.valueOf(System.currentTimeMillis())
+                ), true).json;
+                JSONObject data = res.optJSONObject("data");
+                JSONArray daily = data == null ? null : data.optJSONArray("dailySongs");
+                List<Models.Track> tracks = parseNeteaseSongs(daily);
+                if (!tracks.isEmpty()) return tracks;
+            } catch (Exception ignored) {
             }
-            JSONObject res = postNetease(NETEASE_API + "/v6/playlist/detail", mapOf(
-                "id", "19723756",
-                "n", "40",
-                "s", "0"
-            ), false).json;
-            JSONObject pl = res.optJSONObject("playlist");
-            return parseNeteaseSongs(pl == null ? null : pl.optJSONArray("tracks"));
-        });
+        }
+        JSONObject res = postNetease(NETEASE_API + "/v6/playlist/detail", mapOf(
+            "id", "19723756",
+            "n", "40",
+            "s", "0"
+        ), false).json;
+        JSONObject pl = res.optJSONObject("playlist");
+        return parseNeteaseSongs(pl == null ? null : pl.optJSONArray("tracks"));
     }
 
     void fetchPersonalFmSongs(Callback<List<Models.Track>> cb) {

@@ -38,6 +38,9 @@ final class CodaTvView extends View {
         void onSelectExploreCategory(String category);
         void onOpenPlaylist(Models.Playlist playlist);
         void onOpenQqLikedPlaylist();
+        void onOpenQqGuessYouLike();
+        void onOpenQishuiModeFeed(Models.QishuiFeedMode mode);
+        void onRefreshPlaylistDetail(Models.Playlist playlist);
         void onOpenDailyRecommend();
         void onStartPersonalFm();
         void onOpenHotSoaring();
@@ -784,18 +787,30 @@ final class CodaTvView extends View {
 
     void openPlaylistDetail(Models.Playlist playlist) {
         long now = SystemClock.uptimeMillis();
+        boolean sameKindSwitch = detailPlaylist != null
+            && MultiPlatformClient.isQishuiModePlaylist(detailPlaylist)
+            && MultiPlatformClient.isQishuiModePlaylist(playlist);
         detailPlaylist = playlist;
         detailTracks = new ArrayList<>(playlist.preloadedTracks);
         detailLoading = detailTracks.isEmpty();
-        detailFocusArea = detailTracks.isEmpty() ? 0 : 1;
-        detailBtnIdx = 0;
+        if (!sameKindSwitch) {
+            detailFocusArea = detailTracks.isEmpty() ? 0 : 1;
+            detailBtnIdx = 0;
+            detailEnterMs = now;
+        }
         detailTrackIdx = 0;
         detailScroll = 0;
-        detailEnterMs = now;
         detailTableMotion.triggerCascade(now, 0);
         nowPlayingFullscreen = false;
         npOpenSpring.setTarget(0f);
         focusZone = FocusZone.CONTENT;
+        invalidate();
+    }
+
+    void setDetailLoading(Models.Playlist playlist) {
+        if (detailPlaylist == null || playlist == null || !detailPlaylist.id.equals(playlist.id)) return;
+        detailLoading = true;
+        detailTracks = new ArrayList<>();
         invalidate();
     }
 
@@ -804,7 +819,9 @@ final class CodaTvView extends View {
         detailTracks = tracks == null ? new ArrayList<>() : new ArrayList<>(tracks);
         detailLoading = false;
         if (!detailTracks.isEmpty()) {
-            detailFocusArea = 1;
+            if (detailFocusArea != 0 || detailBtnIdx < 2) {
+                detailFocusArea = 1;
+            }
             detailTrackIdx = 0;
             detailScroll = 0;
             detailTableMotion.triggerCascade(SystemClock.uptimeMillis(), 0);
@@ -1711,16 +1728,6 @@ final class CodaTvView extends View {
         float deg3 = 12f - 22f * (float) Math.sin(fluidPhase * 0.26f);
         drawAuroraRibbon(canvas, x3, y3, 450f * breath * swell, 1.80f, 0.62f, deg3,
             withAlpha(harmonyColor, Math.round(118f * orbT)));
-
-        // 3. Dual Silky Sweeping Diagonal Light Beams ("流光掠影", lightweight narrow tilted bands!)
-        drawSweepingLightBeam(canvas, fluidPhase * 0.11f, 440f, -28f,
-            withAlpha(curAccent, Math.round(48f * orbT)),
-            withAlpha(Color.WHITE, Math.round(28f * orbT)),
-            withAlpha(harmonyColor, Math.round(36f * orbT)));
-        drawSweepingLightBeam(canvas, fluidPhase * 0.075f + 0.48f, 360f, -24f,
-            withAlpha(harmonyColor, Math.round(36f * orbT)),
-            withAlpha(curAccent, Math.round(34f * orbT)),
-            withAlpha(curPrimary, Math.round(30f * orbT)));
     }
 
     private void drawAuroraRibbon(
@@ -1740,28 +1747,6 @@ final class CodaTvView extends View {
             Shader.TileMode.CLAMP
         ));
         canvas.drawCircle(0f, 0f, radius, pFill);
-        pFill.setShader(null);
-        canvas.restore();
-    }
-
-    private void drawSweepingLightBeam(
-        Canvas canvas, float cyclePos, float beamWidth, float angleDeg,
-        int edgeColor1, int coreColor, int edgeColor2
-    ) {
-        float frac = cyclePos - (float) Math.floor(cyclePos); // 0..1 smooth periodic sweep
-        float sweepX = -560f + frac * (W + 1120f);
-        float halfW = beamWidth * 0.5f;
-        canvas.save();
-        canvas.translate(sweepX, H * 0.5f);
-        canvas.rotate(angleDeg);
-        pFill.setAlpha(255);
-        pFill.setShader(new LinearGradient(
-            -halfW, 0f, halfW, 0f,
-            new int[]{Color.TRANSPARENT, edgeColor1, coreColor, edgeColor2, Color.TRANSPARENT},
-            new float[]{0f, 0.28f, 0.50f, 0.72f, 1f},
-            Shader.TileMode.CLAMP
-        ));
-        canvas.drawRect(-halfW, -H * 0.95f, halfW, H * 0.95f, pFill);
         pFill.setShader(null);
         canvas.restore();
     }
@@ -2093,14 +2078,27 @@ final class CodaTvView extends View {
         String qqSub = qqLoggedIn
             ? (qqUserPlaylists.isEmpty() ? "直达我的 QQ 红心歌单" : ("已同步 · " + qqUserPlaylists.get(0).name))
             : "扫码同步 QQ 红心歌单";
-        String[] heroTitles = {"QQ 我喜欢", "每日推荐", "私人漫游 FM", "热门飙升榜", "原唱聚合搜索"};
-        String[] heroSubs = {qqSub, "按你的口味智能推荐", "不设边界的随机好歌", "实时热门全曲直听", "拼音键盘 · 四平台原唱"};
+        Models.QishuiFeedMode qsMode = client.getQishuiFeedMode();
+        String[] heroTitles = {
+            "QQ 我喜欢",
+            "QQ 猜你喜欢",
+            "每日推荐",
+            "汽水 · " + qsMode.label,
+            "原唱聚合搜索"
+        };
+        String[] heroSubs = {
+            qqSub,
+            "QQ 官方实时推荐 · 每次换新歌",
+            "网易云按品味每日定制",
+            "默认 / 新鲜 / DJ / 国风 实时流",
+            "拼音键盘 · 四平台原唱"
+        };
         int[][] heroGrad = {
             {Color.rgb(30, 190, 122), Color.rgb(16, 102, 74)},
+            {Color.rgb(18, 172, 166), Color.rgb(18, 84, 118)},
             {Color.rgb(218, 56, 78), Color.rgb(122, 28, 62)},
-            {Color.rgb(44, 108, 232), Color.rgb(26, 46, 128)},
-            {Color.rgb(228, 118, 36), Color.rgb(142, 46, 24)},
-            {Color.rgb(18, 156, 152), Color.rgb(18, 72, 112)}
+            {Color.rgb(66, 112, 238), Color.rgb(34, 52, 136)},
+            {Color.rgb(214, 116, 40), Color.rgb(134, 48, 28)}
         };
         float heroW = 294f;
         float heroGap = 15.5f;
@@ -2375,6 +2373,8 @@ final class CodaTvView extends View {
                 drawRoundedBitmap(canvas, cover, tmpRect, 22);
             }
             pBitmap.setAlpha(255);
+        } else if ("radar".equals(pl.kind) || "qishui_mode".equals(pl.kind) || "qq_guess".equals(pl.id)) {
+            drawDynamicFeedCoverArt(canvas, pl, tmpRect, 22, alpha);
         } else {
             pFill.setColor(MotionKit.scaleAlpha(Color.rgb(28, 36, 54), alpha));
             canvas.drawRoundRect(tmpRect, 22, 22, pFill);
@@ -2402,6 +2402,25 @@ final class CodaTvView extends View {
             canvas.drawText("▶ " + countText, tmpRect2.right - 10, tmpRect2.top + 18, tp);
         }
 
+        // Visible Customized / Official Mode Subtitle Ribbon along bottom of cover so users immediately see why it's recommended!
+        if (pl.subtitle != null && !pl.subtitle.isEmpty()) {
+            boolean customTag = pl.subtitle.contains("定制") || pl.subtitle.contains("喜欢")
+                || pl.subtitle.contains("个性") || pl.subtitle.contains("官方")
+                || pl.subtitle.contains("实时") || pl.subtitle.contains("模式")
+                || pl.subtitle.contains("场景");
+            String tagLabel = customTag ? ("✦ " + pl.subtitle) : pl.subtitle;
+            setText(12.5f, customTag ? Typeface.BOLD : Typeface.NORMAL,
+                MotionKit.scaleAlpha(customTag ? Color.rgb(172, 246, 224) : Color.argb(226, 232, 240, 252), alpha),
+                Paint.Align.LEFT);
+            String fitTag = ellipsize(tagLabel, size - 36f);
+            float tagW = Math.min(size - 20f, tp.measureText(fitTag) + 20f);
+            tmpRect2.set(x + 10f, y + size - 36f, x + 10f + tagW, y + size - 10f);
+            pFill.setShader(null);
+            pFill.setColor(MotionKit.scaleAlpha(customTag ? Color.argb(192, 12, 34, 44) : Color.argb(156, 10, 14, 24), alpha));
+            canvas.drawRoundRect(tmpRect2, 13f, 13f, pFill);
+            canvas.drawText(fitTag, tmpRect2.left + 10f, tmpRect2.top + 17.5f, tp);
+        }
+
         if (ft > 0.02f) {
             drawFocusRingAlpha(canvas, tmpRect, 22, ft * alpha);
         }
@@ -2410,6 +2429,78 @@ final class CodaTvView extends View {
         setText(18, ft > 0.45f ? Typeface.BOLD : Typeface.NORMAL, MotionKit.scaleAlpha(titleColor, alpha), Paint.Align.LEFT);
         drawWrappedLines(canvas, pl.name, x + 4, y + size + 26, size - 8, 23, 2);
         canvas.restore();
+    }
+
+    private void drawDynamicFeedCoverArt(Canvas canvas, Models.Playlist pl, RectF rect, float radius, float alpha) {
+        int c1;
+        int c2;
+        String glyph;
+        String headline;
+        String id = pl.id == null ? "" : pl.id;
+        if ("qq_guess".equals(id)) {
+            c1 = Color.rgb(22, 186, 142);
+            c2 = Color.rgb(14, 72, 92);
+            glyph = "✦";
+            headline = "猜你喜欢";
+        } else if ("qishui_mode:fresh".equals(id)) {
+            c1 = Color.rgb(28, 198, 148);
+            c2 = Color.rgb(16, 94, 88);
+            glyph = "✧";
+            headline = "新鲜模式";
+        } else if ("qishui_mode:dj".equals(id)) {
+            c1 = Color.rgb(122, 74, 246);
+            c2 = Color.rgb(34, 30, 104);
+            glyph = "◈";
+            headline = "DJ 模式";
+        } else if ("qishui_mode:guofeng".equals(id)) {
+            c1 = Color.rgb(196, 62, 74);
+            c2 = Color.rgb(84, 30, 48);
+            glyph = "❖";
+            headline = "国风雅韵";
+        } else if ("qishui_mode:default".equals(id)) {
+            c1 = Color.rgb(14, 168, 188);
+            c2 = Color.rgb(18, 66, 112);
+            glyph = "♪";
+            headline = "默认推荐";
+        } else if (pl.platform == Models.Platform.QQ) {
+            c1 = Color.rgb(24, 174, 114);
+            c2 = Color.rgb(12, 66, 56);
+            glyph = "◎";
+            headline = "私人雷达";
+        } else if (pl.platform == Models.Platform.QISHUI) {
+            c1 = Color.rgb(12, 166, 164);
+            c2 = Color.rgb(10, 56, 78);
+            glyph = "◎";
+            headline = "私人雷达";
+        } else {
+            c1 = Color.rgb(212, 56, 70);
+            c2 = Color.rgb(78, 20, 40);
+            glyph = "◎";
+            headline = "私人雷达";
+        }
+
+        pFill.setAlpha(255);
+        pFill.setShader(new LinearGradient(
+            rect.left, rect.top, rect.right, rect.bottom,
+            MotionKit.scaleAlpha(c1, alpha),
+            MotionKit.scaleAlpha(c2, alpha),
+            Shader.TileMode.CLAMP
+        ));
+        canvas.drawRoundRect(rect, radius, radius, pFill);
+        pFill.setShader(null);
+
+        // Decorative concentric acoustic wave rings
+        float cx = rect.centerX();
+        float cy = rect.centerY() - rect.height() * 0.08f;
+        pStroke.setStrokeWidth(2f);
+        for (int r = 1; r <= 3; r++) {
+            pStroke.setColor(MotionKit.scaleAlpha(Color.argb(56 - r * 12, 255, 255, 255), alpha));
+            canvas.drawCircle(cx, cy, rect.width() * (0.12f * r), pStroke);
+        }
+        setText(Math.max(36f, rect.width() * 0.17f), Typeface.BOLD, MotionKit.scaleAlpha(Color.argb(240, 255, 255, 255), alpha), Paint.Align.CENTER);
+        canvas.drawText(glyph, cx, cy + rect.width() * 0.06f, tp);
+        setText(Math.max(20f, rect.width() * 0.088f), Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, alpha), Paint.Align.CENTER);
+        canvas.drawText(headline, cx, rect.bottom - rect.height() * 0.20f, tp);
     }
 
     private void drawCompactSongCell(
@@ -2882,6 +2973,10 @@ final class CodaTvView extends View {
     }
 
     private void drawCoverFlowStyledCard(Canvas canvas, Models.Playlist pl, RectF rect) {
+        if ("qq_guess".equals(pl.id) || "qishui_mode".equals(pl.kind)) {
+            drawDynamicFeedCoverArt(canvas, pl, rect, 26f, 1f);
+            return;
+        }
         boolean isRadar = "radar".equals(pl.kind);
         boolean isLikedCard = "login_prompt".equals(pl.kind) || (pl.name != null && pl.name.contains("喜欢"));
         int c1, c2;
@@ -3584,6 +3679,8 @@ final class CodaTvView extends View {
             pBitmap.setAlpha(Math.round(255f * banT));
             drawRoundedBitmap(canvas, cover, tmpRect2, 18);
             pBitmap.setAlpha(255);
+        } else if ("radar".equals(pl.kind) || "qishui_mode".equals(pl.kind) || "qq_guess".equals(pl.id)) {
+            drawDynamicFeedCoverArt(canvas, pl, tmpRect2, 18f, banT);
         } else {
             pFill.setColor(MotionKit.scaleAlpha(Color.argb(120, 20, 26, 40), banT));
             canvas.drawRoundRect(tmpRect2, 18, 18, pFill);
@@ -3630,11 +3727,68 @@ final class CodaTvView extends View {
         canvas.drawText("← 返回", tmpRect.centerX(), tmpRect.centerY() + 6, tp);
         canvas.restore();
 
+        // Real-Time Refresh Button for Radars / QQ Guess You Like / Qishui Live Modes / Daily Recommend
+        boolean isDynamic = MultiPlatformClient.isDynamicFeedPlaylist(pl);
+        boolean isQishuiMode = MultiPlatformClient.isQishuiModePlaylist(pl);
+        if (isDynamic) {
+            float btn2A = sectionStagger(detailEnterMs, 125, 250);
+            boolean refFocus = focusZone == FocusZone.CONTENT && detailFocusArea == 0 && detailBtnIdx == 2;
+            float pf2 = focusTracker.get("dt_btn:2", refFocus);
+            float ps2 = itemPressScale("dt_btn:2", frameNowMs);
+            canvas.save();
+            canvas.translate(1022f, 177f - 3f * pf2);
+            float sc2 = (1f + 0.032f * pf2) * ps2;
+            canvas.scale(sc2, sc2);
+            canvas.translate(-1022f, -177f);
+            tmpRect.set(932, 152, 1112, 202);
+            int refBg = MotionKit.lerpColor(Color.argb(115, 24, 166, 134), Color.rgb(32, 198, 152), pf2);
+            pFill.setColor(MotionKit.scaleAlpha(refBg, btn2A));
+            canvas.drawRoundRect(tmpRect, 25, 25, pFill);
+            if (pf2 > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 25, pf2 * btn2A);
+            setText(17.5f, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, btn2A), Paint.Align.CENTER);
+            canvas.drawText("↻ 实时换一批", tmpRect.centerX(), tmpRect.centerY() + 6, tp);
+            canvas.restore();
+        }
+
+        // Official 4 Qishui Mode Switcher Pills right inside Qishui Radar / Qishui Mode header!
+        if (isQishuiMode) {
+            Models.QishuiFeedMode[] qModes = Models.QishuiFeedMode.values();
+            Models.QishuiFeedMode curQMode = resolveActiveQishuiModeForPlaylist(pl);
+            float qx = 1138f;
+            float btnModeA = sectionStagger(detailEnterMs, 145, 250);
+            setText(16.5f, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
+            for (int m = 0; m < qModes.length; m++) {
+                Models.QishuiFeedMode qm = qModes[m];
+                float mw = tp.measureText(qm.label) + 42f;
+                int bIdx = 3 + m;
+                boolean mFoc = focusZone == FocusZone.CONTENT && detailFocusArea == 0 && detailBtnIdx == bIdx;
+                boolean mSel = qm == curQMode;
+                float pm = focusTracker.get("dt_btn:" + bIdx, mFoc);
+                float psm = itemPressScale("dt_btn:" + bIdx, frameNowMs);
+                float mcx = qx + mw * 0.5f;
+                canvas.save();
+                canvas.translate(mcx, 177f - 2.5f * pm);
+                float scm = (1f + 0.032f * pm) * psm;
+                canvas.scale(scm, scm);
+                canvas.translate(-mcx, -177f);
+                tmpRect.set(qx, 154f, qx + mw, 200f);
+                int idleBg = mSel ? Color.argb(210, 0, 198, 156) : Color.argb(68, 255, 255, 255);
+                int bg = MotionKit.lerpColor(idleBg, Color.rgb(38, 122, 255), pm);
+                pFill.setColor(MotionKit.scaleAlpha(bg, btnModeA));
+                canvas.drawRoundRect(tmpRect, 23f, 23f, pFill);
+                if (pm > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 23f, pm * btnModeA);
+                setText(16.5f, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, btnModeA), Paint.Align.CENTER);
+                canvas.drawText(qm.label, tmpRect.centerX(), tmpRect.centerY() + 5.5f, tp);
+                canvas.restore();
+                qx += mw + 12f;
+            }
+        }
+
         canvas.restore();
 
         if (detailLoading) {
             setText(22, Typeface.NORMAL, Color.argb(175, 210, 224, 246), Paint.Align.LEFT);
-            canvas.drawText("正在加载歌单曲目...", 364, 300, tp);
+            canvas.drawText(isDynamic ? "正在实时拉取官方最新推荐曲目..." : "正在加载歌单曲目...", 364, 300, tp);
             return;
         }
         drawTrackTable(canvas, detailTracks, 344, 240, 1532, 702,
@@ -6376,9 +6530,9 @@ final class CodaTvView extends View {
             }
             if (isConfirm(keyCode)) {
                 if (homeHeroIdx == 0) host.onOpenQqLikedPlaylist();
-                else if (homeHeroIdx == 1) host.onOpenDailyRecommend();
-                else if (homeHeroIdx == 2) host.onStartPersonalFm();
-                else if (homeHeroIdx == 3) host.onOpenHotSoaring();
+                else if (homeHeroIdx == 1) host.onOpenQqGuessYouLike();
+                else if (homeHeroIdx == 2) host.onOpenDailyRecommend();
+                else if (homeHeroIdx == 3) host.onOpenQishuiModeFeed(client.getQishuiFeedMode());
                 else openSearchVirtualKeyboard();
                 return true;
             }
@@ -6904,7 +7058,18 @@ final class CodaTvView extends View {
         return false;
     }
 
+    private Models.QishuiFeedMode resolveActiveQishuiModeForPlaylist(Models.Playlist pl) {
+        if (pl != null && pl.id != null && pl.id.startsWith("qishui_mode:")) {
+            return Models.QishuiFeedMode.fromId(pl.id.substring("qishui_mode:".length()));
+        }
+        return client.getQishuiFeedMode();
+    }
+
     private boolean handleDetailKey(int keyCode) {
+        boolean isDynamic = MultiPlatformClient.isDynamicFeedPlaylist(detailPlaylist);
+        boolean isQishuiMode = MultiPlatformClient.isQishuiModePlaylist(detailPlaylist);
+        int maxBtn = isQishuiMode ? 6 : (isDynamic ? 2 : 1);
+        if (detailBtnIdx > maxBtn) detailBtnIdx = maxBtn;
         if (detailFocusArea == 0) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
                 if (detailBtnIdx > 0) detailBtnIdx--;
@@ -6912,7 +7077,7 @@ final class CodaTvView extends View {
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                if (detailBtnIdx < 1) detailBtnIdx++;
+                if (detailBtnIdx < maxBtn) detailBtnIdx++;
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && !detailTracks.isEmpty()) {
@@ -6924,6 +7089,12 @@ final class CodaTvView extends View {
                 else if (detailBtnIdx == 1) {
                     detailPlaylist = null;
                     pageEnterMs = SystemClock.uptimeMillis();
+                } else if (detailBtnIdx == 2 && isDynamic && detailPlaylist != null) {
+                    host.onRefreshPlaylistDetail(detailPlaylist);
+                } else if (detailBtnIdx >= 3 && detailBtnIdx <= 6 && isQishuiMode) {
+                    Models.QishuiFeedMode[] qModes = Models.QishuiFeedMode.values();
+                    Models.QishuiFeedMode chosen = qModes[detailBtnIdx - 3];
+                    host.onOpenQishuiModeFeed(chosen);
                 }
                 return true;
             }
@@ -7174,23 +7345,24 @@ final class CodaTvView extends View {
         // Slots 1..3: Three-Platform Personal Radars (QQ -> 网易云 -> 汽水)
         combined.add(new Models.Playlist(
             "qq_radar", Models.Platform.QQ,
-            "QQ音乐 · 私人雷达", "为你捕捉 QQ 音乐宝藏热歌",
-            "", 35, 0, "radar", null
+            "QQ音乐 · 私人雷达", "QQ 官方实时推荐 · 每次进入自动刷新",
+            "", 30, 0, "radar", null
         ));
         usedKeys.add("qq:qq_radar");
 
         combined.add(new Models.Playlist(
             "3136952023", Models.Platform.NETEASE,
-            "网易云 · 私人雷达", "根据你的听歌品味每日更新",
+            "网易云 · 私人雷达", "网易云官方雷达 · 实时同步刷新",
             "https://p1.music.126.net/J5Gf2W1XSuwOS0gegA9ryA==/109951168645398914.jpg?param=360y360",
             35, 0, "radar", null
         ));
         usedKeys.add("netease:3136952023");
 
+        Models.QishuiFeedMode curQsMode = client.getQishuiFeedMode();
         combined.add(new Models.Playlist(
             "qishui_radar", Models.Platform.QISHUI,
-            "汽水音乐 · 私人雷达", "汽水每日精选 · 猜你喜欢",
-            "", 30, 0, "radar", null
+            "汽水音乐 · 私人雷达", "当前：" + curQsMode.label + " · 官方实时推荐流",
+            "", 24, 0, "radar", null
         ));
         usedKeys.add("qishui:qishui_radar");
 

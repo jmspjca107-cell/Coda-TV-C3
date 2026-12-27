@@ -137,6 +137,40 @@ final class Models {
         }
     }
 
+    enum QishuiFeedMode {
+        DEFAULT("default", "默认模式", "官方个性默认推荐流", -1, ""),
+        FRESH("fresh", "新鲜模式", "官方新鲜发现推荐流", -1, "fresh"),
+        DJ("dj", "DJ模式", "官方高燃 DJ 场景推荐", 7, ""),
+        GUOFENG("guofeng", "国风", "官方国风古韵场景推荐", 12, "");
+
+        final String id;
+        final String label;
+        final String description;
+        final int sceneModeId;
+        final String preferenceMode;
+
+        QishuiFeedMode(String id, String label, String description, int sceneModeId, String preferenceMode) {
+            this.id = id;
+            this.label = label;
+            this.description = description;
+            this.sceneModeId = sceneModeId;
+            this.preferenceMode = preferenceMode;
+        }
+
+        static QishuiFeedMode fromId(String id) {
+            if (id != null) {
+                for (QishuiFeedMode m : values()) {
+                    if (m.id.equalsIgnoreCase(id)) return m;
+                }
+            }
+            return DEFAULT;
+        }
+
+        String playlistId() {
+            return "qishui_mode:" + id;
+        }
+    }
+
     static final class Track {
         final String id;
         final Platform platform;
