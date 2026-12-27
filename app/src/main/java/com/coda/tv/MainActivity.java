@@ -277,24 +277,7 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             });
         }
 
-        client.fetchHomeDiscovery(new MultiPlatformClient.Callback<Models.HomeData>() {
-            @Override
-            public void onSuccess(Models.HomeData value) {
-                if (destroyed) return;
-                tvView.setHomeData(value);
-                tvView.setStatusBanner("三平台精选已就绪 · QQ音乐 / 网易云 / 汽水音乐");
-                prefetchPlaylistCovers(value.recommendedPlaylists);
-                prefetchPlaylistCovers(value.qqRecommendedPlaylists);
-                prefetchPlaylistCovers(value.qishuiRecommendedPlaylists);
-                prefetchPlaylistCovers(value.toplists);
-                prefetchTrackCovers(value.newSongs);
-            }
-
-            @Override
-            public void onError(String message) {
-                if (!destroyed) tvView.setStatusBanner("离线模式 · 可播放本地音乐或手机传歌");
-            }
-        });
+        fetchFreshHomeDiscovery(false);
 
         client.fetchLoginStatus(new MultiPlatformClient.Callback<Models.LoginState>() {
             @Override
@@ -1076,6 +1059,42 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         client.setAmllEnabled(next);
         tvView.showToast("AMLL 逐字歌词优选：" + (next ? "已开启" : "已关闭"));
         tvView.invalidate();
+    }
+
+    private void fetchFreshHomeDiscovery(boolean userInitiated) {
+        if (userInitiated) {
+            tvView.setStatusBanner("正在为你换一批三平台精选歌单...");
+            tvView.showToast("正在刷新三平台推荐歌单...");
+        }
+        client.fetchHomeDiscovery(new MultiPlatformClient.Callback<Models.HomeData>() {
+            @Override
+            public void onSuccess(Models.HomeData value) {
+                if (destroyed) return;
+                tvView.setHomeData(value);
+                tvView.setStatusBanner("三平台精选已更新 · QQ音乐 / 网易云 / 汽水音乐");
+                if (userInitiated) {
+                    tvView.showToast("已换一批新鲜三平台推荐歌单");
+                }
+                prefetchPlaylistCovers(value.recommendedPlaylists);
+                prefetchPlaylistCovers(value.qqRecommendedPlaylists);
+                prefetchPlaylistCovers(value.qishuiRecommendedPlaylists);
+                prefetchPlaylistCovers(value.toplists);
+                prefetchTrackCovers(value.newSongs);
+            }
+
+            @Override
+            public void onError(String message) {
+                if (!destroyed) {
+                    tvView.setStatusBanner("离线模式 · 可播放本地音乐或手机传歌");
+                    if (userInitiated) tvView.showToast("刷新歌单失败，请检查网络连接");
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onRefreshHomeDiscovery() {
+        fetchFreshHomeDiscovery(true);
     }
 
     @Override

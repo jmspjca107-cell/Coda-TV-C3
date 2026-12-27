@@ -87,7 +87,9 @@ final class MultiPlatformClient {
     private static final String KEY_PARTICLE_DENSITY = "particle_density"; // 0=90, 1=150(default), 2=220
     private static final String KEY_PARTICLE_MIST = "particle_mist";       // 0=0%, 1=30%, 2=50%(default), 3=80%
     private static final String KEY_PARTICLE_SPEED = "particle_speed";     // 0=0.7x, 1=1.0x(default), 2=1.4x
-    private static final String KEY_AUTO_LOCK_SEC = "auto_lock_idle_sec"; // 0=off, 30, 60, 120(default), 300
+    private static final String KEY_AUTO_LOCK_ENABLED = "auto_lock_enabled";
+    private static final String KEY_AUTO_LOCK_SEC = "auto_lock_idle_sec"; // 30, 60, 120(default), 180, 300, 600
+    private static final String KEY_LOCK_BURN_IN_ORBIT = "lock_burn_in_orbit";
     private static final String KUGOU_WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
     private static final String KEY_SOURCE_MODE = "source_mode";
     private static final String KEY_STARTUP_PAGE = "startup_page";
@@ -334,31 +336,66 @@ final class MultiPlatformClient {
         return dLabels[getParticleDensityLevel()] + " · " + mLabels[getParticleMistLevel()];
     }
 
-    int getAutoLockIdleSec() {
+    private static final int[] AUTO_LOCK_DURATIONS = {30, 60, 120, 180, 300, 600};
+
+    boolean isAutoLockEnabled() {
+        if (!prefs.contains(KEY_AUTO_LOCK_ENABLED)) {
+            return prefs.getInt(KEY_AUTO_LOCK_SEC, 120) > 0;
+        }
+        return prefs.getBoolean(KEY_AUTO_LOCK_ENABLED, true);
+    }
+
+    void setAutoLockEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_AUTO_LOCK_ENABLED, enabled).apply();
+    }
+
+    int getAutoLockDurationSec() {
         int val = prefs.getInt(KEY_AUTO_LOCK_SEC, 120);
-        if (val == 0 || val == 30 || val == 60 || val == 120 || val == 300) return val;
+        for (int opt : AUTO_LOCK_DURATIONS) {
+            if (val == opt) return val;
+        }
         return 120;
     }
 
-    int cycleAutoLockIdleSec() {
-        int[] opts = {0, 30, 60, 120, 300};
-        int cur = getAutoLockIdleSec();
-        int next = opts[0];
-        for (int i = 0; i < opts.length; i++) {
-            if (opts[i] == cur) {
-                next = opts[(i + 1) % opts.length];
+    int stepAutoLockDurationSec(int dir) {
+        int cur = getAutoLockDurationSec();
+        int idx = 2; // default 120s
+        for (int i = 0; i < AUTO_LOCK_DURATIONS.length; i++) {
+            if (AUTO_LOCK_DURATIONS[i] == cur) {
+                idx = i;
                 break;
             }
         }
+        int nextIdx = (idx + dir + AUTO_LOCK_DURATIONS.length) % AUTO_LOCK_DURATIONS.length;
+        int next = AUTO_LOCK_DURATIONS[nextIdx];
         prefs.edit().putInt(KEY_AUTO_LOCK_SEC, next).apply();
         return next;
     }
 
+    int getAutoLockIdleSec() {
+        return isAutoLockEnabled() ? getAutoLockDurationSec() : 0;
+    }
+
+    boolean isLockBurnInOrbitEnabled() {
+        return prefs.getBoolean(KEY_LOCK_BURN_IN_ORBIT, true);
+    }
+
+    void setLockBurnInOrbitEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_LOCK_BURN_IN_ORBIT, enabled).apply();
+    }
+
+    String getAutoLockDurationLabel() {
+        int sec = getAutoLockDurationSec();
+        if (sec < 60) return sec + " 秒";
+        int mins = sec / 60;
+        return mins == 2 ? "2 分钟（默认）" : (mins + " 分钟");
+    }
+
     String getAutoLockLabel() {
-        int sec = getAutoLockIdleSec();
-        if (sec <= 0) return "仅手动进入";
-        if (sec < 60) return sec + " 秒无操作自动进入";
-        return (sec / 60) + " 分钟无操作自动进入";
+        if (!isAutoLockEnabled()) return "已关闭（仅手动进入）";
+        int sec = getAutoLockDurationSec();
+        if (sec < 60) return "已开启 · " + sec + " 秒无操作进入";
+        return "已开启 · " + (sec / 60) + " 分钟无操作进入";
     }
 
     private static final String[] BUILTIN_API_SLOTS = new String[]{
@@ -1515,29 +1552,75 @@ final class MultiPlatformClient {
     }
 
     private List<Models.Playlist> fetchPersonalizedPlaylistsSync() throws Exception {
-        JSONObject res = postNetease(NETEASE_API + "/personalized/playlist", mapOf(
-            "limit", "14",
-            "timestamp", String.valueOf(System.currentTimeMillis())
-        ), true).json;
-        return parseNeteasePlaylists(res.optJSONArray("result"), "recommended");
+        java.util.Random rand = new java.util.Random(System.currentTimeMillis() ^ 0x5DEECE66DL);
+        List<Models.Playlist> pool = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        // 1. Fetch broader NetEase personalized pool (40 items) so every launch/refresh rotates fresh playlists!
+        try {
+            JSONObject res = postNetease(NETEASE_API + "/personalized/playlist", mapOf(
+                "limit", "40",
+                "timestamp", String.valueOf(System.currentTimeMillis())
+            ), true).json;
+            for (Models.Playlist p : parseNeteasePlaylists(res.optJSONArray("result"), "recommended")) {
+                if (seen.add(p.id)) pool.add(p);
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 2. Mix in a dynamically rotated page of curated hot NetEase playlists (fresh every refresh!)
+        try {
+            String[] cats = {"全部", "华语", "流行", "轻音乐", "民谣", "欧美", "夜晚", "电子"};
+            String cat = cats[rand.nextInt(cats.length)];
+            int offset = rand.nextInt(6) * 16;
+            String url = NETEASE_API + "/playlist/list?cat=" + URLEncoder.encode(cat, "UTF-8")
+                + "&order=hot&limit=16&offset=" + offset;
+            JSONObject res2 = getJson(url, mapOf("Referer", NETEASE + "/"));
+            for (Models.Playlist p : parseNeteasePlaylists(res2.optJSONArray("playlists"), "recommended")) {
+                if (seen.add(p.id)) pool.add(p);
+            }
+        } catch (Exception ignored) {
+        }
+
+        Collections.shuffle(pool, rand);
+        return pool.size() > 16 ? new ArrayList<>(pool.subList(0, 16)) : pool;
     }
 
     private List<Models.Playlist> fetchQqRecommendedPlaylistsSync() {
+        java.util.Random rand = new java.util.Random(System.currentTimeMillis() ^ 0x9E3779B97F4A7C15L);
         List<Models.Playlist> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int[] catIds = {10000000, 165, 167, 6, 71, 3056, 146, 148};
+        int chosenCat = catIds[rand.nextInt(catIds.length)];
+        int sortId = rand.nextBoolean() ? 5 : 2; // Alternate hottest (5) & newest (2)
+        int sin = rand.nextInt(7) * 15;
+        int ein = sin + 19;
+
+        fetchQqTagPageInto(chosenCat, sortId, sin, ein, out, seen);
+        if (out.size() < 12) {
+            int fallbackSin = rand.nextInt(8) * 15;
+            fetchQqTagPageInto(10000000, 5, fallbackSin, fallbackSin + 19, out, seen);
+        }
+        Collections.shuffle(out, rand);
+        return out.size() > 16 ? new ArrayList<>(out.subList(0, 16)) : out;
+    }
+
+    private void fetchQqTagPageInto(int categoryId, int sortId, int sin, int ein, List<Models.Playlist> out, Set<String> seen) {
         try {
             String url = "https://c.y.qq.com/splcloud/fcgi-bin/fcg_get_diss_by_tag.fcg?picmid=1&rnd="
                 + Math.random()
                 + "&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0"
-                + "&platform=yqq.json&needNewCode=0&categoryId=10000000&sortId=5&sin=0&ein=14";
+                + "&platform=yqq.json&needNewCode=0&categoryId=" + categoryId
+                + "&sortId=" + sortId + "&sin=" + sin + "&ein=" + ein;
             JSONObject res = getJson(url, mapOf("Referer", "https://y.qq.com/"));
             JSONObject data = res.optJSONObject("data");
             JSONArray list = data == null ? null : data.optJSONArray("list");
-            if (list == null) return out;
+            if (list == null) return;
             for (int i = 0; i < list.length(); i++) {
                 JSONObject item = list.optJSONObject(i);
                 if (item == null) continue;
                 String id = optCleanString(item, "dissid");
-                if (id.isEmpty()) continue;
+                if (id.isEmpty() || !seen.add(id)) continue;
                 String name = htmlDecode(optCleanString(item, "dissname"));
                 String cover = optCleanString(item, "imgurl");
                 long listen = item.optLong("listennum", 0L);
@@ -1552,11 +1635,11 @@ final class MultiPlatformClient {
             }
         } catch (Exception ignored) {
         }
-        return out;
     }
 
     private List<Models.Playlist> fetchQishuiRecommendedPlaylistsSync() {
-        List<Models.Playlist> out = new ArrayList<>();
+        List<Models.Playlist> personal = new ArrayList<>();
+        List<Models.Playlist> discover = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
 
         // 1. Logged-in personalized Qishui recommended playlists (unsigned Cookie-only endpoint!)
@@ -1564,15 +1647,15 @@ final class MultiPlatformClient {
             try {
                 String url = "https://api.qishui.com/luna/me/playlist/recommend?" + qishuiMobileQuery();
                 JSONObject res = getJson(url, qishuiMobileHeaders(true));
-                parseQishuiPlaylistArray(res.optJSONArray("playlists"), out, seenIds, "汽水个性推荐");
+                parseQishuiPlaylistArray(res.optJSONArray("playlists"), personal, seenIds, "汽水个性推荐");
             } catch (Exception ignored) {
             }
         }
 
-        // 2. Official unsigned Qishui discover/mix recommended playlists (works both logged-in & anonymous!)
+        // 2. Official unsigned Qishui discover/mix recommended playlists (larger pool + fresh shuffle!)
         try {
             String url = "https://api.qishui.com/luna/pc/discover/mix?" + qishuiPcQuery();
-            JSONObject res = postJson(url, "{\"block_type\":\"discover_playlist\",\"count\":15}", qishuiPcHeaders(true));
+            JSONObject res = postJson(url, "{\"block_type\":\"discover_playlist\",\"count\":26}", qishuiPcHeaders(true));
             JSONArray blocks = res.optJSONArray("inner_block");
             if (blocks != null) {
                 for (int i = 0; i < blocks.length(); i++) {
@@ -1584,13 +1667,18 @@ final class MultiPlatformClient {
                         JSONObject resObj = resources.optJSONObject(r);
                         JSONObject ent = resObj == null ? null : resObj.optJSONObject("entity");
                         JSONObject pl = ent == null ? null : ent.optJSONObject("playlist");
-                        if (pl != null) addQishuiPlaylistObject(pl, out, seenIds, "汽水音乐精选");
+                        if (pl != null) addQishuiPlaylistObject(pl, discover, seenIds, "汽水音乐精选");
                     }
                 }
             }
         } catch (Exception ignored) {
         }
-        return out;
+        java.util.Random rand = new java.util.Random(System.currentTimeMillis() ^ 0x4CF5AD432745937FL);
+        Collections.shuffle(personal, rand);
+        Collections.shuffle(discover, rand);
+        List<Models.Playlist> out = new ArrayList<>(personal);
+        out.addAll(discover);
+        return out.size() > 16 ? new ArrayList<>(out.subList(0, 16)) : out;
     }
 
     private List<Models.Playlist> fetchToplistsSync() throws Exception {
@@ -1601,8 +1689,9 @@ final class MultiPlatformClient {
 
     private List<Models.Track> fetchPersonalizedNewSongsSync() throws Exception {
         JSONObject res = postNetease(NETEASE_API + "/personalized/newsong", mapOf(
-            "limit", "15",
-            "areaId", "0"
+            "limit", "24",
+            "areaId", "0",
+            "timestamp", String.valueOf(System.currentTimeMillis())
         ), true).json;
         JSONArray arr = res.optJSONArray("result");
         List<Models.Track> out = new ArrayList<>();
@@ -1623,7 +1712,8 @@ final class MultiPlatformClient {
                 out.add(parsed);
             }
         }
-        return out;
+        Collections.shuffle(out, new java.util.Random(System.currentTimeMillis()));
+        return out.size() > 15 ? new ArrayList<>(out.subList(0, 15)) : out;
     }
 
     void fetchExplorePlaylists(String category, Callback<List<Models.Playlist>> cb) {

@@ -58,6 +58,7 @@ final class CodaTvView extends View {
         void onCancelLoginPolling();
         void onLogoutChannel(Models.LoginChannel channel);
         void onRefreshUserPlaylists();
+        void onRefreshHomeDiscovery();
         void onPickLocalAudio();
         void onCycleStartupPage();
         void onCycleSourceMode();
@@ -139,7 +140,8 @@ final class CodaTvView extends View {
         QUEUE_DRAWER,
         UPDATE_DIALOG,
         API_MANAGER,
-        PARTICLE_SETTINGS
+        PARTICLE_SETTINGS,
+        LOCK_SETTINGS
     }
 
     private final Host host;
@@ -169,6 +171,9 @@ final class CodaTvView extends View {
     // ---- v2.0.4 OLED Burn-In-Safe Lock-Screen Ambient Mode (Zero Bottom Particles!) ----
     private boolean ambientLockActive = false;
     private final MotionKit.Spring1D lockScreenSpring = new MotionKit.Spring1D(190f, 27.5f, 0.003f);
+    private final MotionKit.Spring1D ambientLyricSpring = new MotionKit.Spring1D(155f, 22f, 0.002f);
+    private String ambientLyricTrackId = "";
+    private int lockSettingsIdx = 0;
     private long lastUserInputMs = SystemClock.uptimeMillis();
     private float ambientOrbitPhase = 0f;
     private int lastLockLyricIdx = -1;
@@ -279,10 +284,11 @@ final class CodaTvView extends View {
     private int sidebarFocus = NAV_HOME;
     private int miniBarFocus = 0;
 
-    // Home (section 0=Hero 5 cards, 1=Platform tabs, 2=Playlist cards, 3=Recommended songs)
+    // Home (section 0=Hero 5 cards, 1=Platform tabs + refresh pill, 2=Playlist cards, 3=Recommended songs)
     private int homeSection = 0;
     private int homeHeroIdx = 0;
     private int homePlaylistTab = 0; // 0=全部推荐, 1=网易云, 2=QQ音乐, 3=汽水音乐
+    private boolean homeRefreshFocused = false;
     private int homePlaylistIdx = 0;
     private int homePlaylistScroll = 0;
     private int homeSongIdx = 0;
@@ -630,16 +636,24 @@ final class CodaTvView extends View {
     void setHomeData(Models.HomeData data) {
         if (data == null) return;
         boolean wasEmpty = homePlaylists.isEmpty() && qqHomePlaylists.isEmpty() && qishuiHomePlaylists.isEmpty();
+        String prevHead = (!homePlaylists.isEmpty() ? homePlaylists.get(0).id : "")
+            + "|" + (!qqHomePlaylists.isEmpty() ? qqHomePlaylists.get(0).id : "")
+            + "|" + (!qishuiHomePlaylists.isEmpty() ? qishuiHomePlaylists.get(0).id : "");
         homePlaylists = new ArrayList<>(data.recommendedPlaylists);
         qqHomePlaylists = new ArrayList<>(data.qqRecommendedPlaylists);
         qishuiHomePlaylists = new ArrayList<>(data.qishuiRecommendedPlaylists);
         toplists = new ArrayList<>(data.toplists);
         homeNewSongs = new ArrayList<>(data.newSongs);
         if (exploreCatIdx == 0) explorePlaylists = new ArrayList<>(toplists);
-        if (wasEmpty) {
+        String nextHead = (!homePlaylists.isEmpty() ? homePlaylists.get(0).id : "")
+            + "|" + (!qqHomePlaylists.isEmpty() ? qqHomePlaylists.get(0).id : "")
+            + "|" + (!qishuiHomePlaylists.isEmpty() ? qishuiHomePlaylists.get(0).id : "");
+        if (wasEmpty || !prevHead.equals(nextHead)) {
             long now = SystemClock.uptimeMillis();
-            homePlScrollMotion.triggerCascade(now, homePlaylistScroll);
-            if (splashDone) pageEnterMs = now;
+            homePlaylistIdx = 0;
+            homePlaylistScroll = 0;
+            homePlScrollMotion.triggerCascade(now, 0);
+            if (wasEmpty && splashDone) pageEnterMs = now;
         }
         invalidate();
     }
@@ -897,6 +911,17 @@ final class CodaTvView extends View {
         bottomMistAlpha = 0f;
         particleFadeAlpha = 0f;
         resetParticlesBelowBottom();
+        invalidate();
+    }
+
+    void openLockSettingsModal() {
+        long now = SystemClock.uptimeMillis();
+        modal = ModalType.LOCK_SETTINGS;
+        renderedModal = ModalType.LOCK_SETTINGS;
+        modalEnterMs = now;
+        modalOpenSpring.snap(0f);
+        modalOpenSpring.setTarget(1f);
+        lockSettingsIdx = 0;
         invalidate();
     }
 
@@ -1224,6 +1249,7 @@ final class CodaTvView extends View {
 
         lockScreenSpring.setTarget(ambientLockActive ? 1f : 0f);
         if (lockScreenSpring.step(dt)) active = true;
+        if (ambientLyricSpring.step(dt)) active = true;
 
         modalOpenSpring.setTarget(modal != ModalType.NONE ? 1f : 0f);
         if (modalOpenSpring.step(dt)) active = true;
@@ -1313,6 +1339,8 @@ final class CodaTvView extends View {
                 drawApiManagerModal(canvas, mT);
             } else if (activeModal == ModalType.PARTICLE_SETTINGS) {
                 drawParticleSettingsModal(canvas, mT);
+            } else if (activeModal == ModalType.LOCK_SETTINGS) {
+                drawLockSettingsModal(canvas, mT);
             }
         }
 
@@ -2075,7 +2103,7 @@ final class CodaTvView extends View {
             tabW[i] = pw;
             px += pw + 12f;
         }
-        boolean tabAreaFocused = focusZone == FocusZone.CONTENT && homeSection == 1;
+        boolean tabAreaFocused = focusZone == FocusZone.CONTENT && homeSection == 1 && !homeRefreshFocused;
         homePlTabPill.setTarget(tabLeft[homePlaylistTab], tabW[homePlaylistTab], sec1T);
 
         // Unselected pill bases
@@ -2095,8 +2123,27 @@ final class CodaTvView extends View {
             canvas.drawText(HOME_PL_TABS[i], tabLeft[i] + tabW[i] * 0.5f, 263f, tp);
         }
 
+        // Sleek "↻ 换一批" Refresh Recommended Playlists Pill directly beside platform tabs!
+        float refLeft = px + 8f;
+        float refW = 108f;
+        boolean refFoc = focusZone == FocusZone.CONTENT && homeSection == 1 && homeRefreshFocused;
+        float refFt = focusTracker.get("hpl_ref", refFoc);
+        float refPs = itemPressScale("hpl_ref", frameNowMs);
+        canvas.save();
+        canvas.translate(refLeft + refW * 0.5f, 257f - 2f * refFt);
+        canvas.scale((1f + 0.03f * refFt) * refPs, (1f + 0.03f * refFt) * refPs);
+        canvas.translate(-(refLeft + refW * 0.5f), -257f);
+        tmpRect.set(refLeft, 238, refLeft + refW, 276);
+        int refBg = MotionKit.lerpColor(Color.argb(46, 56, 182, 148), Color.rgb(34, 166, 124), refFt);
+        pFill.setColor(MotionKit.scaleAlpha(refBg, sec1T));
+        canvas.drawRoundRect(tmpRect, 19, 19, pFill);
+        if (refFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 19, refFt * sec1T);
+        setText(15.5f, Typeface.BOLD, MotionKit.scaleAlpha(refFt > 0.5f ? Color.WHITE : Color.rgb(142, 236, 200), sec1T), Paint.Align.CENTER);
+        canvas.drawText("↻ 换一批", tmpRect.centerX(), 262.5f, tp);
+        canvas.restore();
+
         setText(15, Typeface.NORMAL, MotionKit.scaleAlpha(Color.argb(145, 195, 210, 232), sec1T), Paint.Align.RIGHT);
-        canvas.drawText("← → 切换三平台 / 翻阅 · OK 进入歌单", 1876, 264 + 10f * (1f - sec1T), tp);
+        canvas.drawText("← → 切换三平台 / 换一批 · OK 进入歌单", 1876, 264 + 10f * (1f - sec1T), tp);
 
         // Section 2: 5-Column Recommended Playlist Cards (Smooth Horizontal Scroll + Scroll Reveal + Subtle Hover Lift!)
         List<Models.Playlist> activePls = getActiveHomePlaylists();
@@ -3309,7 +3356,7 @@ final class CodaTvView extends View {
             {"检查软件更新", updateVal, "内置多线路国内加速下载，原地覆盖升级保留全部账号与歌单"},
             {"启动默认界面", client.getStartupPage().label, "可切换：默认主界面 / 默认歌曲详情页 / 记住上次界面"},
             {"播放页底部粒子", client.getParticleSummaryText(), "实时物理渲染星尘粒子（仅播放页显示）：可调密度 / 底雾亮度 / 飘升速度"},
-            {"OLED 锁屏氛围待机", client.getAutoLockLabel(), "极简黑底防烧屏时钟歌词页（无底部粒子）· 按 OK 改时间 · 按 → 立即进入"},
+            {"OLED 锁屏氛围设置", client.getAutoLockLabel(), "点击配置自动待机开关 / 无操作时长 / 防烧屏缓移 · 按 → 亦可直接预览"},
             {"音源优选模式", client.getSourceMode().label, "遇到 VIP/灰歌时严格按原唱匹配 B站高音质 / 酷我全曲"},
             {"期望播放音质", client.getPreferredQuality().label, "支持标准 128K / 320K / 无损 FLAC / Hi-Res"},
             {"AMLL 逐字歌词优选", client.isAmllEnabled() ? "已开启" : "已关闭", "自动优选 AMLL TTML / 网易云 YRC / QQ 同步歌词"},
@@ -4228,9 +4275,9 @@ final class CodaTvView extends View {
         Models.Track cur = activeDisplayTrack();
         Models.ResolvedStream stream = audio.currentStream();
 
-        // Slow OLED burn-in protection orbit (±24px X, ±15px Y over ~90s)
-        float orbitX = 24f * (float) Math.sin(ambientOrbitPhase * 0.07f);
-        float orbitY = 15f * (float) Math.sin(ambientOrbitPhase * 0.11f + 0.8f);
+        // Slow OLED burn-in protection orbit (±24px X, ±15px Y over ~90s, toggleable in Lock Settings!)
+        float orbitX = client.isLockBurnInOrbitEnabled() ? (24f * (float) Math.sin(ambientOrbitPhase * 0.07f)) : 0f;
+        float orbitY = client.isLockBurnInOrbitEnabled() ? (15f * (float) Math.sin(ambientOrbitPhase * 0.11f + 0.8f)) : 0f;
         float enterDy = 18f * (1f - a);
 
         canvas.save();
@@ -4360,42 +4407,151 @@ final class CodaTvView extends View {
         canvas.drawRect(rx, divY, rx + maxW, divY + 1.4f, pFill);
         pFill.setShader(null);
 
-        // 3e) Two-Line Live Synced Lyrics with Smooth Line-Advance Glide
+        // 3e) Silky Rolling + Progressive Karaoke-Sweep 2-Line Lyrics (zero FBO, 60fps spring!)
         List<Models.LyricLine> lines = currentLyrics.lines;
-        String line1;
-        String line2;
-        float lyricSlideY = 0f;
-        float lyricFade = 1f;
         if (!lines.isEmpty()) {
-            int activeIdx = Math.max(0, LyricEngine.findActiveIndex(lines, pos));
-            if (activeIdx != lastLockLyricIdx) {
-                lastLockLyricIdx = activeIdx;
-                lockLyricSwitchMs = frameNowMs;
-            }
-            float lt = MotionKit.clamp01((frameNowMs - lockLyricSwitchMs) / 260f);
-            float le = MotionKit.easeOutCubic(lt);
-            lyricSlideY = 12f * (1f - le);
-            lyricFade = 0.35f + 0.65f * le;
-
-            Models.LyricLine activeLine = lines.get(activeIdx);
-            line1 = activeLine.text;
-            if (!activeLine.translation.isEmpty()) {
-                line2 = activeLine.translation;
-            } else if (activeIdx + 1 < lines.size()) {
-                line2 = lines.get(activeIdx + 1).text;
-            } else {
-                line2 = "";
-            }
+            drawFluidRollingLyrics(
+                canvas, cur, lines, pos,
+                rx, rx - 8f, rx + maxW + 8f,
+                648f, 784f, 702f, 46f, maxW,
+                37f, 24f, Paint.Align.LEFT, a, false
+            );
         } else {
-            line1 = playing ? "沉浸聆听中" : "听屿 lsleon · 锁屏氛围";
-            line2 = (cur != null && !cur.album.isEmpty()) ? ("专辑《" + cur.album + "》") : "纯音乐 / 暂无歌词";
+            String line1 = playing ? "沉浸聆听中" : "听屿 lsleon · 锁屏氛围";
+            String line2 = (cur != null && !cur.album.isEmpty()) ? ("专辑《" + cur.album + "》") : "纯音乐 / 暂无歌词";
+            setText(37f, Typeface.BOLD, Color.argb(Math.round(246f * a), 246, 249, 255), Paint.Align.LEFT);
+            canvas.drawText(ellipsize(line1, maxW), rx, 702f, tp);
+            setText(24f, Typeface.NORMAL, Color.argb(Math.round(122f * a), 182, 194, 214), Paint.Align.LEFT);
+            canvas.drawText(ellipsize(line2, maxW), rx, 746f, tp);
         }
 
-        setText(37f, Typeface.BOLD, Color.argb(Math.round(246f * a * lyricFade), 246, 249, 255), Paint.Align.LEFT);
-        canvas.drawText(ellipsize(line1, maxW), rx, 700f + lyricSlideY, tp);
-        if (!line2.isEmpty()) {
-            setText(24f, Typeface.NORMAL, Color.argb(Math.round(122f * a * lyricFade), 182, 194, 214), Paint.Align.LEFT);
-            canvas.drawText(ellipsize(line2, maxW), rx, 744f + lyricSlideY, tp);
+        canvas.restore();
+    }
+
+    /**
+     * Unified Apple-Music-grade Fluid Rolling & Karaoke-Sweep Ambient Lyric Renderer (zero FBO, 60fps):
+     * - Smooth damped spring vertical roll (old line glides up & dissolves, active line scales up into
+     *   spotlight with real-time word/time karaoke highlight sweep, upcoming line rises smoothly below).
+     * - Shared by BOTH Now Playing "氛围" view AND OLED Lock-Screen Ambient Mode!
+     */
+    private void drawFluidRollingLyrics(
+        Canvas canvas, Models.Track cur, List<Models.LyricLine> lines, long posMs,
+        float anchorX, float clipLeft, float clipRight,
+        float clipTop, float clipBot, float activeBaseY, float linePitch, float maxW,
+        float activeFontSize, float inactiveFontSize, Paint.Align align,
+        float masterAlpha, boolean useGlow
+    ) {
+        if (lines == null || lines.isEmpty() || masterAlpha <= 0.015f) return;
+        int activeIdx = Math.max(0, LyricEngine.findActiveIndex(lines, posMs));
+        String tid = cur == null ? "" : cur.id;
+        if (!tid.equals(ambientLyricTrackId) || !ambientLyricSpring.initialized
+            || Math.abs(activeIdx - ambientLyricSpring.value) > 2.5f) {
+            ambientLyricTrackId = tid;
+            ambientLyricSpring.snap(activeIdx);
+        } else {
+            ambientLyricSpring.setTarget(activeIdx);
+        }
+
+        float animIdx = ambientLyricSpring.value;
+        Models.LyricLine curLineObj = lines.get(activeIdx);
+        boolean bilingual = !curLineObj.translation.isEmpty();
+
+        canvas.save();
+        canvas.clipRect(clipLeft, clipTop, clipRight, clipBot);
+
+        int first = Math.max(0, (int) Math.floor(animIdx) - 1);
+        int last = Math.min(lines.size() - 1, (int) Math.ceil(animIdx) + (bilingual ? 1 : 2));
+        float minScale = inactiveFontSize / Math.max(1f, activeFontSize);
+
+        for (int i = first; i <= last; i++) {
+            float rel = i - animIdx;
+            if (bilingual && rel > 0.85f) continue;
+
+            float rawFocus = MotionKit.clamp01(1f - Math.abs(rel));
+            float focus = rawFocus * rawFocus * (3f - 2f * rawFocus); // smoothstep
+
+            float lineAlpha;
+            if (rel < 0f) {
+                lineAlpha = MotionKit.clamp01(1f + rel * 1.18f);
+            } else if (rel <= 1f) {
+                lineAlpha = 0.44f + 0.56f * focus;
+            } else {
+                lineAlpha = 0.44f * MotionKit.clamp01(2f - rel);
+            }
+            lineAlpha *= masterAlpha;
+            if (lineAlpha <= 0.015f) continue;
+
+            Models.LyricLine line = lines.get(i);
+            float y = activeBaseY + rel * linePitch;
+            float morphScale = minScale + (1f - minScale) * focus;
+
+            setText(activeFontSize, Typeface.BOLD, Color.WHITE, align);
+            String text = line.text;
+            float fullW = tp.measureText(text);
+            float fitScale = fullW > maxW ? (maxW / fullW) : 1f;
+            float sc = morphScale * fitScale;
+
+            canvas.save();
+            canvas.translate(anchorX, y);
+            canvas.scale(sc, sc);
+
+            if (i == activeIdx && focus > 0.20f) {
+                float hlFrac;
+                if (line.isWordSynced()) {
+                    float cursor = 0f;
+                    float hlX = 0f;
+                    for (Models.LyricSyllable syl : line.syllables) {
+                        float sw = tp.measureText(syl.text);
+                        if (posMs >= syl.endMs) {
+                            cursor += sw;
+                            hlX = cursor;
+                        } else if (posMs > syl.startMs) {
+                            float f = clamp((float) (posMs - syl.startMs) / Math.max(1L, syl.endMs - syl.startMs), 0f, 1f);
+                            hlX = cursor + sw * f;
+                            break;
+                        } else {
+                            hlX = cursor;
+                            break;
+                        }
+                    }
+                    hlFrac = fullW > 1f ? clamp(hlX / fullW, 0f, 1f) : 1f;
+                } else {
+                    hlFrac = clamp((float) (posMs - line.timeMs) / Math.max(400L, line.durationMs), 0f, 1f);
+                }
+
+                // Un-sung dim layer
+                tp.setColor(Color.argb(Math.round((112f + 46f * (1f - focus)) * lineAlpha), 218, 228, 248));
+                tp.clearShadowLayer();
+                canvas.drawText(text, 0f, 0f, tp);
+
+                // Luminous sung highlight layer sweeping smoothly left -> right
+                float leftEdge = (align == Paint.Align.CENTER) ? (-fullW * 0.5f) : 0f;
+                float sweepRight = leftEdge + fullW * hlFrac;
+                canvas.save();
+                canvas.clipRect(leftEdge - 10f, -activeFontSize * 1.3f, sweepRight + 2f, activeFontSize * 0.45f);
+                tp.setColor(Color.argb(Math.round(255f * lineAlpha), 255, 255, 255));
+                if (useGlow && masterAlpha >= 0.95f && focus > 0.65f) {
+                    tp.setShadowLayer(14f, 0f, 0f, withAlpha(curAccent, Math.round(195f * focus)));
+                }
+                canvas.drawText(text, 0f, 0f, tp);
+                tp.clearShadowLayer();
+                canvas.restore();
+            } else {
+                tp.setTypeface(focus > 0.55f ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                tp.setColor(Color.argb(Math.round(236f * lineAlpha), 212, 224, 244));
+                tp.clearShadowLayer();
+                canvas.drawText(text, 0f, 0f, tp);
+            }
+            canvas.restore();
+
+            if (bilingual && i == activeIdx) {
+                float transAlpha = masterAlpha * focus * 0.72f;
+                if (transAlpha > 0.02f) {
+                    float transY = y + linePitch + 8f * (1f - focus);
+                    setText(inactiveFontSize, Typeface.NORMAL, Color.argb(Math.round(225f * transAlpha), 206, 218, 240), align);
+                    canvas.drawText(ellipsize(line.translation, maxW), anchorX, transY, tp);
+                }
+            }
         }
 
         canvas.restore();
@@ -4788,25 +4944,16 @@ final class CodaTvView extends View {
         pStroke.setStrokeWidth(rightFocused ? 3.2f : 1.6f);
         canvas.drawRoundRect(stage, 32, 32, pStroke);
 
-        // Live 2-Line Floating Atmospheric Lyrics below the Showcase Card
+        // Silky Rolling & Karaoke-Sweep Atmospheric Lyrics below the Showcase Card!
         float centerStageX = stage.centerX();
         List<Models.LyricLine> lines = currentLyrics.lines;
         if (!lines.isEmpty()) {
-            int activeIdx = Math.max(0, LyricEngine.findActiveIndex(lines, posMs));
-            Models.LyricLine curLine = lines.get(activeIdx);
-            setText(30, Typeface.BOLD, Color.argb(Math.round(255f * panelAlpha), 255, 255, 255), Paint.Align.CENTER);
-            if (panelAlpha >= 0.96f) {
-                tp.setShadowLayer(14f, 0f, 0f, withAlpha(curAccent, 210));
-            }
-            canvas.drawText(ellipsize(curLine.text, 960), centerStageX, 864, tp);
-            tp.clearShadowLayer();
-
-            String secondLine = !curLine.translation.isEmpty() ? curLine.translation
-                : (activeIdx + 1 < lines.size() ? lines.get(activeIdx + 1).text : "");
-            if (!secondLine.isEmpty()) {
-                setText(19, Typeface.NORMAL, Color.argb(Math.round(160f * panelAlpha), 224, 234, 252), Paint.Align.CENTER);
-                canvas.drawText(ellipsize(secondLine, 940), centerStageX, 906, tp);
-            }
+            drawFluidRollingLyrics(
+                canvas, cur, lines, posMs,
+                centerStageX, stage.left, stage.right,
+                816f, 936f, 864f, 42f, 960f,
+                31f, 20f, Paint.Align.CENTER, panelAlpha, true
+            );
         } else {
             setText(24, Typeface.BOLD, Color.argb(Math.round(200f * panelAlpha), 235, 242, 255), Paint.Align.CENTER);
             canvas.drawText(cur == null ? "" : ellipsize(cur.name + "  ·  " + cur.artist, 940), centerStageX, 872, tp);
@@ -5389,6 +5536,110 @@ final class CodaTvView extends View {
         canvas.restoreToCount(layer);
     }
 
+    private void drawLockSettingsModal(Canvas canvas, float mT) {
+        float eased = MotionKit.easeOutCubic(mT);
+        pFill.setShader(null);
+        pFill.setColor(MotionKit.scaleAlpha(Color.argb(192, 4, 6, 12), eased));
+        canvas.drawRect(0, 0, W, H, pFill);
+
+        int layer = mT < 0.99f ? canvas.saveLayerAlpha(460, 130, 1460, 950, Math.round(255f * eased)) : canvas.save();
+        float sc = 0.93f + 0.07f * eased;
+        float dy = 24f * (1f - eased);
+        canvas.translate(960f, 540f + dy);
+        canvas.scale(sc, sc);
+        canvas.translate(-960f, -540f);
+
+        tmpRect.set(480, 150, 1440, 930);
+        pFill.setColor(Color.rgb(14, 18, 28));
+        canvas.drawRoundRect(tmpRect, 30, 30, pFill);
+        pStroke.setColor(Color.argb(90, 126, 192, 255));
+        pStroke.setStrokeWidth(2.2f);
+        canvas.drawRoundRect(tmpRect, 30, 30, pStroke);
+
+        setText(30, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+        canvas.drawText("OLED 锁屏氛围设置", 528, 214, tp);
+        setText(15, Typeface.NORMAL, Color.argb(180, 188, 208, 236), Paint.Align.LEFT);
+        canvas.drawText("极简纯黑 OLED 时钟与动态滚词待机页（底部无粒子）· 锁屏时按任意键平滑返回", 528, 246, tp);
+
+        boolean autoOn = client.isAutoLockEnabled();
+        String[][] items = {
+            {"自动待机开关", autoOn ? "已开启" : "已关闭"},
+            {"无操作待机进入时长", autoOn ? client.getAutoLockDurationLabel() : (client.getAutoLockDurationLabel() + "（开关已关）")},
+            {"OLED 防烧屏缓移", client.isLockBurnInOrbitEnabled() ? "已开启（默认）" : "已关闭"},
+            {"立即进入锁屏氛围预览", "按 OK 立即体验 →"}
+        };
+
+        for (int i = 0; i < items.length; i++) {
+            float ry = 276f + i * 94f;
+            boolean focused = (lockSettingsIdx == i);
+            String k = "lset:" + i;
+            float ft = focusTracker.get(k, focused);
+            float ps = itemPressScale(k, frameNowMs);
+
+            canvas.save();
+            canvas.translate(960f, ry + 39f - 2f * ft);
+            float rsc = (1f + 0.015f * ft) * ps;
+            canvas.scale(rsc, rsc);
+            canvas.translate(-960f, -(ry + 39f));
+
+            tmpRect2.set(528, ry, 1392, ry + 78);
+            int idleBg = (i == 3) ? Color.argb(145, 22, 46, 72) : Color.argb(135, 22, 28, 44);
+            pFill.setColor(MotionKit.lerpColor(idleBg, Color.rgb(36, 118, 248), ft));
+            canvas.drawRoundRect(tmpRect2, 18, 18, pFill);
+            if (ft > 0.02f) drawFocusRingAlpha(canvas, tmpRect2, 18, ft);
+
+            setText(21, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
+            canvas.drawText(items[i][0], 560, ry + 47, tp);
+            int valColor = (i == 0 && !autoOn) ? Color.rgb(220, 150, 158) : Color.rgb(122, 200, 255);
+            setText(19, Typeface.BOLD, MotionKit.lerpColor(valColor, Color.WHITE, ft), Paint.Align.RIGHT);
+            String dispVal = (i == 3) ? items[i][1] : ("‹  " + items[i][1] + "  ›");
+            canvas.drawText(dispVal, 1360, ry + 47, tp);
+            canvas.restore();
+        }
+
+        // Miniature OLED Lock-Screen Preview Card inside modal (y = 668..846)
+        tmpRect2.set(528, 668, 1392, 846);
+        pFill.setColor(Color.rgb(3, 4, 7));
+        canvas.drawRoundRect(tmpRect2, 20, 20, pFill);
+        pStroke.setColor(Color.argb(56, 255, 255, 255));
+        pStroke.setStrokeWidth(1.4f);
+        canvas.drawRoundRect(tmpRect2, 20, 20, pStroke);
+
+        Models.Track cur = activeDisplayTrack();
+        Bitmap cover = cur == null ? null : host.lookupBitmap(cur.coverUrl);
+        RectF miniArt = new RectF(564, 696, 676, 808);
+        if (cover != null) {
+            drawRoundedBitmap(canvas, cover, miniArt, 14f);
+        } else {
+            pFill.setColor(Color.rgb(24, 30, 46));
+            canvas.drawRoundRect(miniArt, 14f, 14f, pFill);
+            setText(36, Typeface.BOLD, Color.argb(120, 255, 255, 255), Paint.Align.CENTER);
+            canvas.drawText("♪", miniArt.centerX(), miniArt.centerY() + 12, tp);
+        }
+        pFill.setColor(Color.argb(46, 255, 255, 255));
+        canvas.drawRoundRect(566, 818, 674, 821, 1.5f, 1.5f, pFill);
+        pFill.setColor(Color.argb(215, 232, 240, 255));
+        canvas.drawRoundRect(566, 818, 624, 821, 1.5f, 1.5f, pFill);
+
+        Calendar cal = Calendar.getInstance();
+        String clk = String.format(Locale.US, "%02d:%02d", cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+        setText(46f, Typeface.NORMAL, Color.rgb(244, 248, 255), Paint.Align.LEFT);
+        tp.setTypeface(thinClockTypeface);
+        canvas.drawText(clk, 706, 740, tp);
+
+        setText(15f, Typeface.NORMAL, Color.argb(150, 184, 198, 220), Paint.Align.LEFT);
+        String summaryLine = autoOn
+            ? ("自动待机已开启：播放中无操作 " + client.getAutoLockDurationLabel() + " 自动进入")
+            : "自动待机已关闭：可随时通过播放页「锁屏氛围」手动进入";
+        canvas.drawText(summaryLine, 706, 774, tp);
+        setText(16f, Typeface.BOLD, Color.argb(225, 236, 242, 255), Paint.Align.LEFT);
+        canvas.drawText(cur == null ? "听屿 lsleon · 极简黑底时钟与滚词" : ellipsize(cur.name + "  ·  " + cur.artist, 640), 706, 808, tp);
+
+        setText(16, Typeface.NORMAL, Color.argb(170, 184, 202, 230), Paint.Align.CENTER);
+        canvas.drawText("↑ ↓ 选参数  ·  ← → / OK 调整开关与时长  ·  返回键保存并关闭", 960, 896, tp);
+        canvas.restoreToCount(layer);
+    }
+
     private void drawToast(Canvas canvas, long now) {
         // Nimble toast ("提示轻快"): 220ms back-pop in, 260ms soft fade out
         float inT = MotionKit.clamp01((now - toastStartMs) / 220f);
@@ -5583,6 +5834,38 @@ final class CodaTvView extends View {
                 int idx = clampInt(queueDrawerIdx, 0, currentQueue.size() - 1);
                 closeModalSmooth();
                 host.onPlayTrack(currentQueue, idx);
+                return true;
+            }
+            return true;
+        }
+        if (modal == ModalType.LOCK_SETTINGS) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP && lockSettingsIdx > 0) {
+                lockSettingsIdx--;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && lockSettingsIdx < 3) {
+                lockSettingsIdx++;
+                return true;
+            }
+            if (lockSettingsIdx == 3) {
+                if (isConfirm(keyCode) || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    closeModalSmooth();
+                    setAmbientLockActive(true);
+                }
+                return true;
+            }
+            int dir = 0;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) dir = -1;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || isConfirm(keyCode)) dir = 1;
+            if (dir != 0) {
+                if (lockSettingsIdx == 0) {
+                    client.setAutoLockEnabled(!client.isAutoLockEnabled());
+                } else if (lockSettingsIdx == 1) {
+                    client.stepAutoLockDurationSec(dir);
+                    if (!client.isAutoLockEnabled()) client.setAutoLockEnabled(true);
+                } else if (lockSettingsIdx == 2) {
+                    client.setLockBurnInOrbitEnabled(!client.isLockBurnInOrbitEnabled());
+                }
                 return true;
             }
             return true;
@@ -6017,7 +6300,9 @@ final class CodaTvView extends View {
             }
         } else if (homeSection == 1) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                if (homePlaylistTab > 0) {
+                if (homeRefreshFocused) {
+                    homeRefreshFocused = false;
+                } else if (homePlaylistTab > 0) {
                     homePlaylistTab--;
                     homePlaylistIdx = 0;
                     homePlaylistScroll = 0;
@@ -6026,26 +6311,34 @@ final class CodaTvView extends View {
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                if (homePlaylistTab < HOME_PL_TABS.length - 1) {
+                if (!homeRefreshFocused && homePlaylistTab < HOME_PL_TABS.length - 1) {
                     homePlaylistTab++;
                     homePlaylistIdx = 0;
                     homePlaylistScroll = 0;
                     homePlScrollMotion.triggerCascade(SystemClock.uptimeMillis(), 0);
+                } else if (!homeRefreshFocused) {
+                    homeRefreshFocused = true;
                 }
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                homeRefreshFocused = false;
                 homeSection = 0;
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                homeRefreshFocused = false;
                 if (!activePls.isEmpty()) homeSection = 2;
                 else if (!homeNewSongs.isEmpty()) homeSection = 3;
                 else focusZone = FocusZone.MINI_BAR;
                 return true;
             }
-            if (isConfirm(keyCode) && !activePls.isEmpty()) {
-                homeSection = 2;
+            if (isConfirm(keyCode)) {
+                if (homeRefreshFocused) {
+                    host.onRefreshHomeDiscovery();
+                } else if (!activePls.isEmpty()) {
+                    homeSection = 2;
+                }
                 return true;
             }
         } else if (homeSection == 2) {
@@ -6514,10 +6807,7 @@ final class CodaTvView extends View {
                 case 0: host.onCheckForUpdates(true); break;
                 case 1: host.onCycleStartupPage(); break;
                 case 2: openParticleSettingsModal(); break;
-                case 3:
-                    client.cycleAutoLockIdleSec();
-                    showToast("OLED 锁屏氛围待机：" + client.getAutoLockLabel());
-                    break;
+                case 3: openLockSettingsModal(); break;
                 case 4: host.onCycleSourceMode(); break;
                 case 5: host.onCycleQuality(); break;
                 case 6: host.onToggleAmll(); break;
@@ -6658,6 +6948,25 @@ final class CodaTvView extends View {
             } else {
                 host.onCancelLoginPolling();
                 closeModalSmooth();
+            }
+            invalidate();
+            return true;
+        }
+        if (modal == ModalType.LOCK_SETTINGS) {
+            if (lx < 480 || lx > 1440 || ly < 150 || ly > 930) {
+                closeModalSmooth();
+            } else if (ly >= 276 && ly <= 646) {
+                int idx = clampInt((int) ((ly - 276f) / 94f), 0, 3);
+                lockSettingsIdx = idx;
+                if (idx == 0) client.setAutoLockEnabled(!client.isAutoLockEnabled());
+                else if (idx == 1) {
+                    client.stepAutoLockDurationSec(1);
+                    if (!client.isAutoLockEnabled()) client.setAutoLockEnabled(true);
+                } else if (idx == 2) client.setLockBurnInOrbitEnabled(!client.isLockBurnInOrbitEnabled());
+                else {
+                    closeModalSmooth();
+                    setAmbientLockActive(true);
+                }
             }
             invalidate();
             return true;
@@ -6929,7 +7238,7 @@ final class CodaTvView extends View {
         switch (activeTab) {
             case NAV_HOME:
                 if (homeSection == 0) return "hero:" + homeHeroIdx;
-                if (homeSection == 1) return "hpl_tab:" + homePlaylistTab;
+                if (homeSection == 1) return homeRefreshFocused ? "hpl_ref" : ("hpl_tab:" + homePlaylistTab);
                 if (homeSection == 2) return "hpl:" + homePlaylistTab + ":" + homePlaylistIdx;
                 return "hsong:" + homeSongIdx;
             case NAV_EXPLORE:
