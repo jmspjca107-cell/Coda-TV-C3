@@ -202,6 +202,22 @@ final class CodaTvView extends View {
     private float touchScrubFrac = 0f;
     private long lastScrubActionMs = 0L;
 
+    // Smooth Long-Press Fast-Forward / Rewind Engine (Now Playing & Seekbar Hold)
+    private static final long SINGLE_SEEK_STEP_MS = 3_000L;       // Gentler 3s fine tap step (was 8s!)
+    private static final float HOLD_SEEK_MS_PER_SEC = 11_000f;    // Calm, controllable 11s/sec continuous glide!
+    private static final long LONG_PRESS_THRESHOLD_MS = 300L;
+    private int holdKeyCode = 0;
+    private boolean holdDeferTapOnUp = false;
+    private boolean longPressScrubActive = false;
+    private boolean longPressOnMiniBar = false;
+    private int longPressSeekDir = 0; // -1 = rewind, +1 = fast-forward
+    private float longPressScrubMs = 0f;
+    private long longPressReleaseAtMs = 0L;
+    private long chorusHoldUntilMs = 0L;
+    private boolean chorusPassedInHold = false;
+    private boolean holdSnappedChorus = false;
+    private final Runnable holdStartRunnable = this::beginLongPressScrub;
+
     // ---- v2.0.3 Bottom Ambient Rising/Falling White Particles (strict bottom-edge emergence, real-time 60fps) ----
     private static final int PARTICLE_COUNT = 220;
     private final float[] pX = new float[PARTICLE_COUNT];
@@ -893,12 +909,14 @@ final class CodaTvView extends View {
         if (ch != null && dur > 25_000L && ch.isValid(dur)) {
             long chStart = ch.startMs;
             long target = curPos + deltaMs;
+            long stepAbs = Math.abs(deltaMs);
+            long capture = Math.max(3_200L, stepAbs + 600L);
             boolean fwdApproach = deltaMs > 0L
-                && curPos < chStart - 1_600L
-                && (target >= chStart - 6_500L && target <= chStart + Math.abs(deltaMs) + 2_000L);
+                && curPos < chStart - 1_200L
+                && (target >= chStart - capture && target <= chStart + stepAbs + 1_500L);
             boolean backApproach = deltaMs < 0L
-                && curPos > chStart + 2_200L
-                && (target <= chStart + 6_500L && target >= chStart - Math.abs(deltaMs) - 2_000L);
+                && curPos > chStart + 1_500L
+                && (target <= chStart + capture && target >= chStart - stepAbs - 1_500L);
             if (fwdApproach || backApproach) {
                 chorusSnapAtMs = now;
                 host.onSeekTo(chStart);
@@ -907,6 +925,67 @@ final class CodaTvView extends View {
             }
         }
         host.onSeekBy(deltaMs);
+    }
+
+    private void beginLongPressScrub() {
+        if (holdKeyCode != KeyEvent.KEYCODE_DPAD_LEFT && holdKeyCode != KeyEvent.KEYCODE_DPAD_RIGHT) return;
+        if (modal != ModalType.NONE || ambientLockActive) {
+            cancelLongPressScrub(false);
+            return;
+        }
+        long dur = audio.duration();
+        if (dur <= 0L) {
+            cancelLongPressScrub(false);
+            return;
+        }
+        longPressScrubActive = true;
+        longPressOnMiniBar = !nowPlayingFullscreen;
+        longPressSeekDir = (holdKeyCode == KeyEvent.KEYCODE_DPAD_RIGHT) ? 1 : -1;
+        longPressScrubMs = clamp(audio.position() + longPressSeekDir * 1_500f, 0f, dur);
+        chorusHoldUntilMs = 0L;
+        chorusPassedInHold = false;
+        holdSnappedChorus = false;
+        lastScrubActionMs = SystemClock.uptimeMillis();
+        invalidate();
+    }
+
+    private void cancelLongPressScrub(boolean commitSeek) {
+        removeCallbacks(holdStartRunnable);
+        boolean wasActive = longPressScrubActive;
+        boolean wasSnapped = holdSnappedChorus;
+        long finalMs = Math.round(longPressScrubMs);
+        holdKeyCode = 0;
+        holdDeferTapOnUp = false;
+        longPressScrubActive = false;
+        longPressOnMiniBar = false;
+        longPressSeekDir = 0;
+        chorusHoldUntilMs = 0L;
+        chorusPassedInHold = false;
+        holdSnappedChorus = false;
+        if (wasActive) {
+            longPressReleaseAtMs = SystemClock.uptimeMillis();
+            lastScrubActionMs = longPressReleaseAtMs;
+            if (commitSeek && audio.duration() > 0L) {
+                long clamped = Math.max(0L, Math.min(audio.duration(), finalMs));
+                host.onSeekTo(clamped);
+                if (wasSnapped) {
+                    showToast("✦ 已磁吸至高潮点 " + Models.formatTime(clamped));
+                }
+            }
+            invalidate();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelLongPressScrub(false);
+        super.onDetachedFromWindow();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) cancelLongPressScrub(false);
     }
 
     /**
@@ -1178,6 +1257,7 @@ final class CodaTvView extends View {
     }
 
     void setFullscreenNowPlaying(boolean full) {
+        if (!full) cancelLongPressScrub(false);
         if (full && activeDisplayTrack() == null) {
             showToast("请先选择一首歌曲开始播放");
             return;
@@ -1204,6 +1284,7 @@ final class CodaTvView extends View {
     }
 
     void setAmbientLockActive(boolean active) {
+        if (active) cancelLongPressScrub(false);
         if (active && activeDisplayTrack() == null) {
             showToast("请先选择一首歌曲开始播放");
             return;
@@ -1318,14 +1399,60 @@ final class CodaTvView extends View {
         sidebarActivePill.setTarget(sidebarItemTop(activeTab), sidebarItemHeight(activeTab), actAlpha);
         if (sidebarActivePill.step(dt)) active = true;
 
+        // Smooth 60fps continuous scrub glide while holding ← / → (gentle 11s/s pace + magnetic chorus hold!)
+        if (longPressScrubActive) {
+            active = true;
+            lastScrubActionMs = now;
+            long dur = audio.duration();
+            if (dur <= 0L) {
+                cancelLongPressScrub(false);
+            } else {
+                Models.ChorusInfo ch = activeChorus();
+                boolean hasCh = ch != null && dur > 25_000L && ch.isValid(dur);
+                if (chorusHoldUntilMs > 0L) {
+                    if (now < chorusHoldUntilMs) {
+                        holdSnappedChorus = true;
+                    } else {
+                        // Smoothly pull free from the chorus magnet if user keeps holding past 550ms!
+                        chorusHoldUntilMs = 0L;
+                        chorusPassedInHold = true;
+                        holdSnappedChorus = false;
+                        longPressScrubMs = clamp(longPressScrubMs + longPressSeekDir * HOLD_SEEK_MS_PER_SEC * dt, 0f, dur);
+                    }
+                } else {
+                    float prevMs = longPressScrubMs;
+                    float nextMs = clamp(prevMs + longPressSeekDir * HOLD_SEEK_MS_PER_SEC * dt, 0f, dur);
+                    if (hasCh && !chorusPassedInHold) {
+                        long chStart = ch.startMs;
+                        boolean crossedFwd = longPressSeekDir > 0 && prevMs < chStart - 800f && nextMs >= chStart - 2_400f;
+                        boolean crossedBack = longPressSeekDir < 0 && prevMs > chStart + 800f && nextMs <= chStart + 2_400f;
+                        if (crossedFwd || crossedBack) {
+                            longPressScrubMs = chStart;
+                            chorusHoldUntilMs = now + 550L;
+                            chorusSnapAtMs = now;
+                            holdSnappedChorus = true;
+                        } else {
+                            longPressScrubMs = nextMs;
+                            holdSnappedChorus = false;
+                        }
+                    } else {
+                        longPressScrubMs = nextMs;
+                        holdSnappedChorus = false;
+                    }
+                }
+            }
+        }
+
         if (focusZone != FocusZone.MINI_BAR) {
             miniBarScrubbing = false;
         }
-        boolean miniSliderActive = (focusZone == FocusZone.MINI_BAR && miniBarFocus == 1) || miniBarScrubbing || touchScrubbingMini;
+        boolean miniHoldActive = longPressScrubActive && longPressOnMiniBar;
+        boolean npHoldActive = (longPressScrubActive && !longPressOnMiniBar) || (now - longPressReleaseAtMs < 480L);
+        boolean miniSliderActive = (focusZone == FocusZone.MINI_BAR && miniBarFocus == 1) || miniBarScrubbing || touchScrubbingMini || miniHoldActive;
         miniSliderExpandSpring.setTarget(miniSliderActive ? 1f : 0f);
         if (miniSliderExpandSpring.step(dt)) active = true;
 
-        boolean npSliderActive = (nowPlayingFullscreen && focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 7) || touchScrubbingNp;
+        boolean npSliderActive = (nowPlayingFullscreen && focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 7) || touchScrubbingNp || (nowPlayingFullscreen && npHoldActive);
         npSliderExpandSpring.setTarget(npSliderActive ? 1f : 0f);
         if (npSliderExpandSpring.step(dt)) active = true;
 
@@ -4063,14 +4190,17 @@ final class CodaTvView extends View {
 
         long pos = audio.position();
         long dur = audio.duration();
-        float frac = touchScrubbingMini ? touchScrubFrac : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f);
-        long displayPos = touchScrubbingMini ? Math.round(dur * frac) : pos;
+        boolean miniHold = longPressScrubActive && longPressOnMiniBar;
+        float frac = touchScrubbingMini ? touchScrubFrac
+            : (miniHold ? (dur > 0 ? clamp(longPressScrubMs / dur, 0f, 1f) : 0f)
+            : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f));
+        long displayPos = touchScrubbingMini ? Math.round(dur * frac) : (miniHold ? Math.round(longPressScrubMs) : pos);
         boolean sliderFocused = focusZone == FocusZone.MINI_BAR && miniBarFocus == 1;
         drawSoundwaveSlider(
             canvas, 858f, 1284f, 1000f,
             frac, displayPos, dur,
             miniSliderExpandSpring.value,
-            sliderFocused, miniBarScrubbing || touchScrubbingMini, playing,
+            sliderFocused || miniHold, miniBarScrubbing || touchScrubbingMini || miniHold, playing,
             true
         );
 
@@ -4231,7 +4361,7 @@ final class CodaTvView extends View {
                 snapPulse = 1f - (snapAge / 1400f);
             }
             boolean nearChorus = Math.abs(posMs - chorus.startMs) <= 1_800L;
-            snappedChorus = touchSnappedChorus || snapPulse > 0.05f || ((focused || scrubbing) && nearChorus);
+            snappedChorus = touchSnappedChorus || holdSnappedChorus || snapPulse > 0.05f || ((focused || scrubbing) && nearChorus);
 
             // Subtle warm amber-gold chorus segment highlight inside rounded rail
             canvas.save();
@@ -4274,21 +4404,6 @@ final class CodaTvView extends View {
             // Bright crisp top diamond dot on the chorus pin
             pFill.setColor(Color.argb(Math.round(255f * ma), 255, 246, 204));
             canvas.drawCircle(chX, cy - pinH * 0.5f - 1.5f, 2.5f + 1.2f * ex, pFill);
-
-            // Compact "高潮" tag directly above chorus pin when slider is focused/scrubbing & knob isn't overlapping
-            if (ex > 0.25f && !showMiniTimeLabels && Math.abs(knobX - chX) > 74f) {
-                float tagA = MotionKit.clamp01((ex - 0.25f) / 0.75f) * ma;
-                setText(12.5f, Typeface.BOLD, Color.argb(Math.round(240f * tagA), 255, 224, 116), Paint.Align.CENTER);
-                float tw = tp.measureText("高潮") + 16f;
-                float tx = clamp(chX, x1 + tw * 0.5f, x2 - tw * 0.5f);
-                tmpRect2.set(tx - tw * 0.5f, top - 28f, tx + tw * 0.5f, top - 8f);
-                pFill.setColor(Color.argb(Math.round(188f * tagA), 34, 26, 12));
-                canvas.drawRoundRect(tmpRect2, 10f, 10f, pFill);
-                pStroke.setColor(Color.argb(Math.round(175f * tagA), 255, 210, 88));
-                pStroke.setStrokeWidth(1.2f);
-                canvas.drawRoundRect(tmpRect2, 10f, 10f, pStroke);
-                canvas.drawText("高潮", tx, top - 13.5f, tp);
-            }
         }
 
         // Focus / scrub outline on track
@@ -4330,14 +4445,20 @@ final class CodaTvView extends View {
         canvas.drawRoundRect(knobX + gGap - gw * 0.5f, cy - ghSide, knobX + gGap + gw * 0.5f, cy + ghSide, 1.1f, 1.1f, pFill);
 
         // 5. Floating Dark Pill Time Tooltip Bubble above Knob (glows warm gold when magnetically snapped to Chorus!)
+        float tipLeftEdge = Float.MAX_VALUE;
+        float tipRightEdge = -Float.MAX_VALUE;
         if (ex > 0.04f && ma > 0.25f) {
             float tipA = ex * ma;
             int pct = Math.round(f * 100f);
             String tipText;
             if (snappedChorus && hasChorus) {
-                tipText = "✦ " + Models.formatTime(chorus.startMs) + " · 已吸附高潮点";
+                tipText = longPressScrubActive
+                    ? ("✦ " + Models.formatTime(chorus.startMs) + " · 高潮点（松手即播）")
+                    : ("✦ " + Models.formatTime(chorus.startMs) + " · 已吸附高潮点");
+            } else if (longPressScrubActive) {
+                tipText = (longPressSeekDir > 0 ? "⏩ 快进 " : "⏪ 后退 ") + Models.formatTime(posMs) + " · " + pct + "%";
             } else if (scrubbing) {
-                tipText = Models.formatTime(posMs) + " · " + pct + "%  ← → 拖动";
+                tipText = Models.formatTime(posMs) + " · " + pct + "%  ← → 微调 / 长按连进";
             } else {
                 tipText = Models.formatTime(posMs) + " · " + pct + "%  按OK拖动";
             }
@@ -4348,7 +4469,9 @@ final class CodaTvView extends View {
             float bh = 28f;
             float bxCenter = clamp(knobX, x1 + bw * 0.5f, x2 - bw * 0.5f);
             float byBot = top - 10f - 6f * (1f - ex);
-            tmpRect2.set(bxCenter - bw * 0.5f, byBot - bh, bxCenter + bw * 0.5f, byBot);
+            tipLeftEdge = bxCenter - bw * 0.5f;
+            tipRightEdge = bxCenter + bw * 0.5f;
+            tmpRect2.set(tipLeftEdge, byBot - bh, tipRightEdge, byBot);
             pFill.setColor(MotionKit.scaleAlpha(snappedChorus ? Color.argb(244, 38, 28, 12) : Color.argb(242, 16, 22, 36), tipA));
             canvas.drawRoundRect(tmpRect2, 14f, 14f, pFill);
             pStroke.setColor(MotionKit.scaleAlpha(
@@ -4358,6 +4481,26 @@ final class CodaTvView extends View {
             pStroke.setStrokeWidth(snappedChorus ? 2.0f : 1.6f);
             canvas.drawRoundRect(tmpRect2, 14f, 14f, pStroke);
             canvas.drawText(tipText, bxCenter, byBot - 9f, tp);
+        }
+
+        // Compact "高潮" micro-tag above chorus pin ONLY when completely clear of the tooltip pill (zero overlap!)
+        if (hasChorus && ex > 0.25f && !showMiniTimeLabels && !snappedChorus) {
+            float tagA = MotionKit.clamp01((ex - 0.25f) / 0.75f) * ma;
+            setText(12.5f, Typeface.BOLD, Color.argb(Math.round(240f * tagA), 255, 224, 116), Paint.Align.CENTER);
+            float tw = tp.measureText("高潮") + 16f;
+            float tx = clamp(chX, x1 + tw * 0.5f, x2 - tw * 0.5f);
+            float tLeft = tx - tw * 0.5f;
+            float tRight = tx + tw * 0.5f;
+            boolean overlapsTip = (tRight + 8f >= tipLeftEdge) && (tLeft - 8f <= tipRightEdge);
+            if (!overlapsTip) {
+                tmpRect2.set(tLeft, top - 28f, tRight, top - 8f);
+                pFill.setColor(Color.argb(Math.round(188f * tagA), 34, 26, 12));
+                canvas.drawRoundRect(tmpRect2, 10f, 10f, pFill);
+                pStroke.setColor(Color.argb(Math.round(175f * tagA), 255, 210, 88));
+                pStroke.setStrokeWidth(1.2f);
+                canvas.drawRoundRect(tmpRect2, 10f, 10f, pStroke);
+                canvas.drawText("高潮", tx, top - 13.5f, tp);
+            }
         }
 
         // 6. Time labels below bar
@@ -4467,7 +4610,7 @@ final class CodaTvView extends View {
             canvas.drawText("听屿 lsleon  ·  沉浸播放", 112, 54f + hdrDy, tp);
             Models.LyricBundle curLyr = activeLyrics();
             String rightHint = (curLyr.sourceLabel.isEmpty() ? "" : curLyr.sourceLabel + "  ·  ")
-                + "↑ 浏览右侧列表  ·  菜单键 换源  ·  返回键 回到列表";
+                + "长按 ← → 快进/后退  ·  ↑ 浏览右侧  ·  菜单键 换源";
             setText(15, Typeface.NORMAL, Color.argb(Math.round(155f * hdrT), 232, 240, 255), Paint.Align.RIGHT);
             canvas.drawText(rightHint, 1812, 54f + hdrDy, tp);
         }
@@ -4484,10 +4627,13 @@ final class CodaTvView extends View {
         // Soundwave Progress Slider + Timestamps + Quality Badge
         long pos = audio.position();
         long dur = audio.duration();
+        boolean npHold = longPressScrubActive && !longPressOnMiniBar;
         if (barT > 0.015f) {
             float bDy = 32f * (1f - barT);
-            float frac = touchScrubbingNp ? touchScrubFrac : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f);
-            long displayPos = touchScrubbingNp ? Math.round(dur * frac) : pos;
+            float frac = touchScrubbingNp ? touchScrubFrac
+                : (npHold ? (dur > 0 ? clamp(longPressScrubMs / dur, 0f, 1f) : 0f)
+                : (dur > 0 ? clamp((float) pos / dur, 0f, 1f) : 0f));
+            long displayPos = touchScrubbingNp ? Math.round(dur * frac) : (npHold ? Math.round(longPressScrubMs) : pos);
             float pLeft = 112f;
             float pRight = 700f;
             float pY = 722f + bDy;
@@ -4496,7 +4642,7 @@ final class CodaTvView extends View {
                 canvas, pLeft, pRight, pY,
                 frac, displayPos, dur,
                 npSliderExpandSpring.value,
-                npSliderFoc, npSliderFoc || touchScrubbingNp, playing,
+                npSliderFoc || npHold, npSliderFoc || touchScrubbingNp || npHold, playing,
                 false, barT
             );
 
@@ -4632,7 +4778,9 @@ final class CodaTvView extends View {
             float rpT = sectionStagger(npRightSwitchMs, 0, 280);
             long lyricCascadeStart = entering ? npEnterStartMs : 0L;
             float colAlpha = entering ? 1f : rightT;
-            long lyricPos = lyricPositionMs(pos, stream);
+            long visualPos = touchScrubbingNp ? Math.round(dur * touchScrubFrac)
+                : (npHold ? Math.round(longPressScrubMs) : pos);
+            long lyricPos = lyricPositionMs(visualPos, stream);
             canvas.save();
             canvas.clipRect(780, 144, 1848, 1026);
             if (npRightPanel == 0) {
@@ -5852,6 +6000,42 @@ final class CodaTvView extends View {
             invalidate();
             return true;
         }
+
+        // Long-Press Left/Right Smooth Fast-Forward & Rewind (anywhere in Now Playing OR while scrubbing progress bar!)
+        boolean isLR = (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT);
+        if (isLR && modal == ModalType.NONE && audio.duration() > 0L) {
+            boolean inNowPlaying = nowPlayingFullscreen;
+            boolean onNpSeekbar = inNowPlaying && focusZone == FocusZone.NOW_PLAYING_CONTROLS && npControlFocus == 7;
+            boolean onMiniSeekbar = !inNowPlaying && focusZone == FocusZone.MINI_BAR && miniBarScrubbing;
+            if (inNowPlaying || onMiniSeekbar) {
+                int rep = event == null ? 0 : event.getRepeatCount();
+                if (rep == 0) {
+                    removeCallbacks(holdStartRunnable);
+                    holdKeyCode = keyCode;
+                    longPressScrubActive = false;
+                    if (onNpSeekbar || onMiniSeekbar) {
+                        // Immediate gentle 3s fine tap step; holding >= 300ms seamlessly transitions to calm 11s/s glide!
+                        holdDeferTapOnUp = false;
+                        seekByWithChorusMagnet(keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ? SINGLE_SEEK_STEP_MS : -SINGLE_SEEK_STEP_MS);
+                        postDelayed(holdStartRunnable, LONG_PRESS_THRESHOLD_MS);
+                    } else {
+                        // Elsewhere in Now Playing: defer button focus move to keyUp so holding never jumps focus!
+                        holdDeferTapOnUp = true;
+                        postDelayed(holdStartRunnable, LONG_PRESS_THRESHOLD_MS);
+                    }
+                    invalidate();
+                    return true;
+                } else {
+                    // Android repeat event arrived -> start smooth 60fps continuous glide (throttling raw 50ms repeat spam!)
+                    if (!longPressScrubActive && holdKeyCode == keyCode) {
+                        removeCallbacks(holdStartRunnable);
+                        beginLongPressScrub();
+                    }
+                    return true;
+                }
+            }
+        }
+
         if (isConfirm(keyCode)) {
             triggerPress(currentFocusedKey());
         }
@@ -5860,6 +6044,28 @@ final class CodaTvView extends View {
             return true;
         }
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if ((keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) && holdKeyCode == keyCode) {
+            removeCallbacks(holdStartRunnable);
+            if (longPressScrubActive) {
+                cancelLongPressScrub(true);
+                return true;
+            }
+            boolean deferTap = holdDeferTapOnUp;
+            holdKeyCode = 0;
+            holdDeferTapOnUp = false;
+            if (deferTap && modal == ModalType.NONE && !ambientLockActive && nowPlayingFullscreen) {
+                if (handleNowPlayingKey(keyCode)) {
+                    invalidate();
+                    return true;
+                }
+            }
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     private boolean handleKey(int keyCode) {
@@ -6175,16 +6381,16 @@ final class CodaTvView extends View {
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
             if (npControlFocus == 7) {
-                seekByWithChorusMagnet(-8_000L);
+                seekByWithChorusMagnet(-SINGLE_SEEK_STEP_MS);
             } else if (npControlFocus > 0 && npControlFocus <= 4) npControlFocus--;
             else if (npControlFocus == 6) npControlFocus = 5;
             else if (npControlFocus == 8) npControlFocus = 6;
-            else seekByWithChorusMagnet(-10_000L);
+            else seekByWithChorusMagnet(-SINGLE_SEEK_STEP_MS);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
             if (npControlFocus == 7) {
-                seekByWithChorusMagnet(8_000L);
+                seekByWithChorusMagnet(SINGLE_SEEK_STEP_MS);
             } else if (npControlFocus < 4) npControlFocus++;
             else if (npControlFocus == 5) npControlFocus = 6;
             else if (npControlFocus == 6) npControlFocus = 8;
@@ -6299,11 +6505,11 @@ final class CodaTvView extends View {
     private boolean handleMiniBarKey(int keyCode) {
         if (miniBarScrubbing) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                seekByWithChorusMagnet(-8_000L);
+                seekByWithChorusMagnet(-SINGLE_SEEK_STEP_MS);
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                seekByWithChorusMagnet(8_000L);
+                seekByWithChorusMagnet(SINGLE_SEEK_STEP_MS);
                 return true;
             }
             if (isConfirm(keyCode) || keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
