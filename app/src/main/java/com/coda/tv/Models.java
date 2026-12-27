@@ -530,6 +530,24 @@ final class Models {
         }
     }
 
+    static final class ChorusInfo {
+        final long startMs;
+        final long endMs;
+        final String sourceLabel;
+
+        ChorusInfo(long startMs, long endMs, String sourceLabel) {
+            this.startMs = Math.max(0L, startMs);
+            this.endMs = Math.max(this.startMs, endMs);
+            this.sourceLabel = safe(sourceLabel);
+        }
+
+        boolean isValid(long durationMs) {
+            if (startMs < 8_000L) return false;
+            if (durationMs > 0L && startMs >= durationMs - 8_000L) return false;
+            return true;
+        }
+    }
+
     static final class LoginState {
         final int code;
         final boolean loggedIn;

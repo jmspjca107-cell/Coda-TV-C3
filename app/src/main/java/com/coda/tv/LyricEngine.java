@@ -378,6 +378,42 @@ final class LyricEngine {
         return best;
     }
 
+    /**
+     * Lightweight fallback chorus detector from repeated lyric stanzas when official chorus APIs
+     * return no metadata (e.g. indie or local FLAC files). Finds the earliest repeated refrain
+     * starting in the 18%-62% window of the track.
+     */
+    static Models.ChorusInfo detectChorusFromLyrics(List<Models.LyricLine> lines, long durationMs) {
+        if (lines == null || lines.size() < 8) return null;
+        long total = durationMs > 0 ? durationMs : (lines.get(lines.size() - 1).timeMs + 5000L);
+        if (total < 45_000L) return null;
+        long minStart = Math.round(total * 0.18);
+        long maxStart = Math.round(total * 0.62);
+
+        String[] norms = new String[lines.size()];
+        for (int i = 0; i < lines.size(); i++) {
+            String t = lines.get(i).text == null ? "" : lines.get(i).text;
+            norms[i] = t.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+        }
+        for (int i = 0; i < lines.size() - 3; i++) {
+            long ts = lines.get(i).timeMs;
+            if (ts < minStart || ts > maxStart) continue;
+            if (norms[i].length() < 4) continue;
+            for (int j = i + 4; j < lines.size() - 1; j++) {
+                if (lines.get(j).timeMs - ts < 18_000L) continue;
+                if (norms[i].equals(norms[j])) {
+                    boolean nextMatches = (i + 1 < lines.size() && j + 1 < lines.size()
+                        && norms[i + 1].length() >= 4 && norms[i + 1].equals(norms[j + 1]));
+                    if (nextMatches || norms[i].length() >= 8) {
+                        long endMs = Math.min(total - 2_000L, ts + 32_000L);
+                        return new Models.ChorusInfo(ts, endMs, "智能识别高潮");
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     private static boolean isNoiseMetadataLine(String text) {
         String s = text.trim();
         if (s.isEmpty() || s.equals("//")) return true;

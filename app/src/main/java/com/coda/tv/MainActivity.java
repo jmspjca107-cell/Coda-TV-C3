@@ -682,6 +682,12 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             public void onSuccess(Models.LyricBundle value) {
                 if (destroyed) return;
                 tvView.setLyrics(track.id, value);
+                if (value != null && !value.isEmpty()) {
+                    Models.ChorusInfo fallbackChorus = LyricEngine.detectChorusFromLyrics(value.lines, track.durationMs);
+                    if (fallbackChorus != null) {
+                        tvView.setChorusInfo(track.id, fallbackChorus, false);
+                    }
+                }
             }
 
             @Override
@@ -689,6 +695,18 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
                 if (!destroyed) {
                     tvView.setLyrics(track.id, new Models.LyricBundle(new ArrayList<>(), "暂无歌词"));
                 }
+            }
+        });
+
+        client.fetchChorusInfo(track, new MultiPlatformClient.Callback<Models.ChorusInfo>() {
+            @Override
+            public void onSuccess(Models.ChorusInfo value) {
+                if (destroyed || value == null) return;
+                tvView.setChorusInfo(track.id, value, true);
+            }
+
+            @Override
+            public void onError(String message) {
             }
         });
 

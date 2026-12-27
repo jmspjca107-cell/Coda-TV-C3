@@ -169,6 +169,8 @@ final class MultiPlatformClient {
 
     private final Map<String, String> ncmIdMatchCache = Collections.synchronizedMap(new LinkedHashMap<>());
     private final ConcurrentHashMap<String, Models.LyricBundle> qishuiLyricsCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Models.ChorusInfo> qishuiChorusCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Models.ChorusInfo> chorusCache = new ConcurrentHashMap<>();
 
     private static final class CachedTracks {
         final List<Models.Track> tracks;
@@ -3389,6 +3391,24 @@ final class MultiPlatformClient {
                 if (!parsed.isEmpty()) {
                     qishuiLyricsCache.put(trackId, parsed);
                 }
+                // Extract native Qishui official chorus segment (trackInfo.chorus / audition_info) for zero-cost chorus markers!
+                JSONObject ti = opt.optJSONObject("trackInfo");
+                if (ti != null) {
+                    JSONObject chObj = ti.optJSONObject("chorus");
+                    JSONObject audObj = ti.optJSONObject("audition_info");
+                    long chStart = chObj != null ? chObj.optLong("start", 0L) : 0L;
+                    long chDur = chObj != null ? chObj.optLong("duration", 0L) : 0L;
+                    if (chStart <= 0L && audObj != null) {
+                        chStart = audObj.optLong("start_time_ms", 0L);
+                    }
+                    if (chDur <= 0L && audObj != null) {
+                        chDur = audObj.optLong("duration_ms", 0L);
+                    }
+                    if (chStart >= 8_000L) {
+                        long chEnd = chDur > 5_000L ? (chStart + chDur) : (chStart + 32_000L);
+                        qishuiChorusCache.put(trackId, new Models.ChorusInfo(chStart, chEnd, "汽水官方高潮"));
+                    }
+                }
             }
             return opt;
         } catch (Exception ignored) {
@@ -3570,6 +3590,103 @@ final class MultiPlatformClient {
             return true;
         } catch (Exception ignored) {
             return true;
+        }
+    }
+
+    // ---- Official Chorus / Climax Segment Fetcher (NetEase + QQ + Qishui) ----
+
+    void fetchChorusInfo(Models.Track track, Callback<Models.ChorusInfo> cb) {
+        if (track == null) {
+            cb.onSuccess(null);
+            return;
+        }
+        Models.ChorusInfo cached = chorusCache.get(track.id);
+        if (cached != null) {
+            cb.onSuccess(cached);
+            return;
+        }
+        run(cb, () -> {
+            Models.ChorusInfo hit = null;
+
+            // 1. QISHUI native official chorus (trackInfo.chorus / audition_info)
+            if (track.platform == Models.Platform.QISHUI && !track.platformId.isEmpty()) {
+                hit = qishuiChorusCache.get(track.platformId);
+                if (hit == null) {
+                    fetchQishuiShareOptionSync(track.platformId);
+                    hit = qishuiChorusCache.get(track.platformId);
+                }
+            }
+
+            // 2. NETEASE native official chorus (/api/song/chorus)
+            if (hit == null && track.platform == Models.Platform.NETEASE && !track.platformId.isEmpty()) {
+                hit = fetchNeteaseChorusSync(track.platformId);
+            }
+
+            // 3. QQ native official climax/preview segment (UniformRuleCtrl / CgiGetTrackInfo try_begin..try_end)
+            if (hit == null && track.platform == Models.Platform.QQ && !track.platformId.isEmpty()) {
+                hit = fetchQqChorusSync(track.platformId);
+            }
+
+            // 4. Strictly matched NetEase official chorus fallback for QQ/Qishui/KuWo/KuGou/Local tracks missing native chorus
+            if (hit == null && !track.isLocal()) {
+                String ncmId = (track.platform == Models.Platform.NETEASE) ? track.platformId : findMatchingNeteaseId(track);
+                if (ncmId != null && !ncmId.isEmpty()) {
+                    hit = fetchNeteaseChorusSync(ncmId);
+                }
+            }
+
+            if (hit != null && hit.isValid(track.durationMs)) {
+                chorusCache.put(track.id, hit);
+                return hit;
+            }
+            return null;
+        });
+    }
+
+    private Models.ChorusInfo fetchNeteaseChorusSync(String songId) {
+        try {
+            String url = NETEASE_API + "/song/chorus?ids=[" + URLEncoder.encode(songId, "UTF-8") + "]";
+            JSONObject res = getJson(url, mapOf("Referer", NETEASE + "/"));
+            JSONArray arr = res.optJSONArray("chorus");
+            if (arr == null || arr.length() == 0) arr = res.optJSONArray("data");
+            if (arr == null || arr.length() == 0) return null;
+            JSONObject first = arr.optJSONObject(0);
+            if (first == null) return null;
+            long start = first.optLong("startTime", 0L);
+            long end = first.optLong("endTime", 0L);
+            if (start < 8_000L) return null;
+            if (end <= start + 4_000L) end = start + 32_000L;
+            return new Models.ChorusInfo(start, end, "网易云官方高潮");
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private Models.ChorusInfo fetchQqChorusSync(String songMid) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("comm", new JSONObject().put("ct", 24).put("cv", 0));
+            payload.put("req", new JSONObject()
+                .put("module", "music.trackInfo.UniformRuleCtrl")
+                .put("method", "CgiGetTrackInfo")
+                .put("param", new JSONObject()
+                    .put("mids", new JSONArray().put(songMid))
+                    .put("types", new JSONArray().put(0))));
+            JSONObject res = postJson(QQ_MUSICU, payload.toString(), mapOf("Referer", "https://y.qq.com/"));
+            JSONObject req = res.optJSONObject("req");
+            JSONObject data = req == null ? null : req.optJSONObject("data");
+            JSONArray tracks = data == null ? null : data.optJSONArray("tracks");
+            if (tracks == null || tracks.length() == 0) return null;
+            JSONObject t0 = tracks.optJSONObject(0);
+            JSONObject file = t0 == null ? null : t0.optJSONObject("file");
+            if (file == null) return null;
+            long start = file.optLong("try_begin", 0L);
+            long end = file.optLong("try_end", 0L);
+            if (start < 8_000L) return null;
+            if (end <= start + 4_000L) end = start + 32_000L;
+            return new Models.ChorusInfo(start, end, "QQ 官方高潮");
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

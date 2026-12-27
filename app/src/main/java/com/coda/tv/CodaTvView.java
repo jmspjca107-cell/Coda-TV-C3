@@ -389,6 +389,9 @@ final class CodaTvView extends View {
     private int currentQueueIdx = -1;
     private Models.Track pendingDisplayTrack = null;
     private final java.util.LinkedHashMap<String, Models.LyricBundle> lyricsByTrackId = new java.util.LinkedHashMap<>();
+    private final java.util.LinkedHashMap<String, Models.ChorusInfo> chorusByTrackId = new java.util.LinkedHashMap<>();
+    private long chorusSnapAtMs = 0L;
+    private boolean touchSnappedChorus = false;
     private static final Models.LyricBundle LOADING_LYRICS = new Models.LyricBundle(Collections.emptyList(), "正在匹配逐字歌词...");
     private List<Models.CommentItem> currentComments = new ArrayList<>();
     private Models.PlayMode playMode = Models.PlayMode.SEQUENCE;
@@ -855,6 +858,75 @@ final class CodaTvView extends View {
         if (cur == null || cur.id.isEmpty()) return new Models.LyricBundle(Collections.emptyList(), "");
         Models.LyricBundle b = lyricsByTrackId.get(cur.id);
         return b != null ? b : LOADING_LYRICS;
+    }
+
+    private Models.ChorusInfo activeChorus() {
+        Models.Track cur = activeDisplayTrack();
+        if (cur == null || cur.id.isEmpty()) return null;
+        Models.ResolvedStream st = audio.currentStream();
+        if (st != null && st.isTrial) return null;
+        return chorusByTrackId.get(cur.id);
+    }
+
+    void setChorusInfo(String trackId, Models.ChorusInfo info, boolean overwriteExisting) {
+        if (trackId == null || trackId.isEmpty() || info == null) return;
+        if (!overwriteExisting && chorusByTrackId.containsKey(trackId)) return;
+        chorusByTrackId.put(trackId, info);
+        while (chorusByTrackId.size() > 16) {
+            String oldest = chorusByTrackId.keySet().iterator().next();
+            chorusByTrackId.remove(oldest);
+        }
+        invalidate();
+    }
+
+    /**
+     * Magnetic D-pad fast-forward / rewind seeking: when crossing or approaching the song's
+     * chorus point ("高潮点"), pulls smoothly onto the exact chorus timestamp with golden haptic
+     * visual feedback; pressing again breaks free cleanly!
+     */
+    private void seekByWithChorusMagnet(long deltaMs) {
+        long now = SystemClock.uptimeMillis();
+        lastScrubActionMs = now;
+        long curPos = audio.position();
+        long dur = audio.duration();
+        Models.ChorusInfo ch = activeChorus();
+        if (ch != null && dur > 25_000L && ch.isValid(dur)) {
+            long chStart = ch.startMs;
+            long target = curPos + deltaMs;
+            boolean fwdApproach = deltaMs > 0L
+                && curPos < chStart - 1_600L
+                && (target >= chStart - 6_500L && target <= chStart + Math.abs(deltaMs) + 2_000L);
+            boolean backApproach = deltaMs < 0L
+                && curPos > chStart + 2_200L
+                && (target <= chStart + 6_500L && target >= chStart - Math.abs(deltaMs) - 2_000L);
+            if (fwdApproach || backApproach) {
+                chorusSnapAtMs = now;
+                host.onSeekTo(chStart);
+                showToast("✦ 已磁吸至高潮点 " + Models.formatTime(chStart));
+                return;
+            }
+        }
+        host.onSeekBy(deltaMs);
+    }
+
+    /**
+     * Magnetic touch/mouse scrubbing: locks smoothly onto the chorus marker when dragging
+     * within ±3.2% of the progress bar width.
+     */
+    private float applyTouchChorusMagnet(float rawFrac, long durMs) {
+        Models.ChorusInfo ch = activeChorus();
+        if (ch != null && durMs > 25_000L && ch.isValid(durMs)) {
+            float chFrac = clamp(ch.startMs / (float) durMs, 0.03f, 0.96f);
+            if (Math.abs(rawFrac - chFrac) <= 0.032f) {
+                if (!touchSnappedChorus) {
+                    touchSnappedChorus = true;
+                    chorusSnapAtMs = SystemClock.uptimeMillis();
+                }
+                return chFrac;
+            }
+        }
+        touchSnappedChorus = false;
+        return rawFrac;
     }
 
     private static long lyricPositionMs(long rawPosMs, Models.ResolvedStream stream) {
@@ -4142,30 +4214,112 @@ final class CodaTvView extends View {
             canvas.drawRoundRect(bx - 1.2f, cy - tickH * 0.5f, bx + 1.2f, cy + tickH * 0.5f, 1.2f, 1.2f, pFill);
         }
 
+        // 3b. Official Chorus Segment Shimmer + Luminous Chorus Point Pin ("高潮点") + Magnetic Snap Ripple!
+        Models.ChorusInfo chorus = activeChorus();
+        boolean hasChorus = chorus != null && durMs > 25_000L && chorus.isValid(durMs);
+        float chStartFrac = 0f;
+        float chX = 0f;
+        boolean snappedChorus = false;
+        float snapPulse = 0f;
+        if (hasChorus) {
+            chStartFrac = clamp(chorus.startMs / (float) durMs, 0.03f, 0.96f);
+            float chEndFrac = clamp(Math.max(chorus.endMs, chorus.startMs + 22_000L) / (float) durMs, chStartFrac + 0.04f, 0.98f);
+            chX = x1 + w * chStartFrac;
+            float chEndX = x1 + w * chEndFrac;
+            long snapAge = frameNowMs - chorusSnapAtMs;
+            if (snapAge >= 0L && snapAge < 1400L) {
+                snapPulse = 1f - (snapAge / 1400f);
+            }
+            boolean nearChorus = Math.abs(posMs - chorus.startMs) <= 1_800L;
+            snappedChorus = touchSnappedChorus || snapPulse > 0.05f || ((focused || scrubbing) && nearChorus);
+
+            // Subtle warm amber-gold chorus segment highlight inside rounded rail
+            canvas.save();
+            clipPath.reset();
+            clipPath.addRoundRect(tmpRect, r, r, Path.Direction.CW);
+            canvas.clipPath(clipPath);
+            pFill.setShader(new LinearGradient(
+                chX, top, chEndX, top,
+                new int[]{
+                    Color.argb(Math.round((88f + 52f * ex + 50f * snapPulse) * ma), 255, 208, 86),
+                    Color.argb(Math.round((56f + 36f * ex) * ma), 255, 190, 64),
+                    Color.argb(Math.round((14f + 16f * ex) * ma), 255, 180, 56)
+                },
+                new float[]{0f, 0.55f, 1f},
+                Shader.TileMode.CLAMP
+            ));
+            canvas.drawRect(chX, top, chEndX, bot, pFill);
+            pFill.setShader(null);
+            canvas.restore();
+
+            // Magnetic snap expanding golden shockwave halo around chorus pin!
+            if (snapPulse > 0.01f) {
+                float ringR = (10f + 8f * ex) + 26f * (1f - snapPulse);
+                pStroke.setColor(Color.argb(Math.round(215f * snapPulse * ma), 255, 214, 96));
+                pStroke.setStrokeWidth(2.6f * snapPulse + 0.8f);
+                canvas.drawCircle(chX, cy, ringR, pStroke);
+            }
+
+            // Crisp luminous golden Chorus Point Marker Pin right at chX
+            float haloR = 7.5f + 5.5f * ex + 4.5f * snapPulse;
+            pFill.setShader(null);
+            pFill.setColor(Color.argb(Math.round((84f + 56f * ex + 65f * snapPulse) * ma), 255, 206, 72));
+            canvas.drawCircle(chX, cy, haloR, pFill);
+
+            float pinW = 2.6f + 1.4f * ex;
+            float pinH = trackH + 4f + 4f * ex;
+            pFill.setColor(Color.argb(Math.round((232f + 23f * ex) * ma), 255, 224, 118));
+            canvas.drawRoundRect(chX - pinW * 0.5f, cy - pinH * 0.5f, chX + pinW * 0.5f, cy + pinH * 0.5f, pinW * 0.5f, pinW * 0.5f, pFill);
+
+            // Bright crisp top diamond dot on the chorus pin
+            pFill.setColor(Color.argb(Math.round(255f * ma), 255, 246, 204));
+            canvas.drawCircle(chX, cy - pinH * 0.5f - 1.5f, 2.5f + 1.2f * ex, pFill);
+
+            // Compact "高潮" tag directly above chorus pin when slider is focused/scrubbing & knob isn't overlapping
+            if (ex > 0.25f && !showMiniTimeLabels && Math.abs(knobX - chX) > 74f) {
+                float tagA = MotionKit.clamp01((ex - 0.25f) / 0.75f) * ma;
+                setText(12.5f, Typeface.BOLD, Color.argb(Math.round(240f * tagA), 255, 224, 116), Paint.Align.CENTER);
+                float tw = tp.measureText("高潮") + 16f;
+                float tx = clamp(chX, x1 + tw * 0.5f, x2 - tw * 0.5f);
+                tmpRect2.set(tx - tw * 0.5f, top - 28f, tx + tw * 0.5f, top - 8f);
+                pFill.setColor(Color.argb(Math.round(188f * tagA), 34, 26, 12));
+                canvas.drawRoundRect(tmpRect2, 10f, 10f, pFill);
+                pStroke.setColor(Color.argb(Math.round(175f * tagA), 255, 210, 88));
+                pStroke.setStrokeWidth(1.2f);
+                canvas.drawRoundRect(tmpRect2, 10f, 10f, pStroke);
+                canvas.drawText("高潮", tx, top - 13.5f, tp);
+            }
+        }
+
         // Focus / scrub outline on track
         if (ex > 0.02f) {
-            pStroke.setColor(scrubbing
-                ? MotionKit.scaleAlpha(Color.rgb(118, 202, 255), ex * ma)
-                : MotionKit.scaleAlpha(Color.argb(220, 255, 255, 255), ex * ma));
+            pStroke.setColor(snappedChorus
+                ? MotionKit.scaleAlpha(Color.rgb(255, 214, 96), ex * ma)
+                : (scrubbing
+                    ? MotionKit.scaleAlpha(Color.rgb(118, 202, 255), ex * ma)
+                    : MotionKit.scaleAlpha(Color.argb(220, 255, 255, 255), ex * ma)));
             pStroke.setStrokeWidth(scrubbing ? 2.8f : 2.2f);
             canvas.drawRoundRect(tmpRect, r, r, pStroke);
         }
 
-        // 4. White Circular Knob with 3-bar audio waveform glyph ("|‖|")
-        float knobR = 11.5f + 5.5f * ex;
+        // 4. White Circular Knob with 3-bar audio waveform glyph ("|‖|") + Magnetic Gold Glow on Chorus Snap!
+        float knobR = 11.5f + 5.5f * ex + (snappedChorus ? 1.8f : 0f);
         // Soft drop shadow
         pFill.setColor(Color.argb(Math.round((70f + 55f * ex) * ma), 0, 0, 0));
         canvas.drawCircle(knobX, cy + 2.5f, knobR + 1.5f, pFill);
         // Pure white thumb
-        pFill.setColor(MotionKit.scaleAlpha(Color.WHITE, ma));
+        pFill.setColor(MotionKit.scaleAlpha(snappedChorus ? Color.rgb(255, 248, 224) : Color.WHITE, ma));
         canvas.drawCircle(knobX, cy, knobR, pFill);
-        if (scrubbing) {
-            pStroke.setColor(MotionKit.scaleAlpha(Color.rgb(46, 138, 255), ma));
-            pStroke.setStrokeWidth(3f);
-            canvas.drawCircle(knobX, cy, knobR + 1.5f, pStroke);
+        if (scrubbing || snappedChorus) {
+            pStroke.setColor(MotionKit.scaleAlpha(snappedChorus ? Color.rgb(255, 202, 66) : Color.rgb(46, 138, 255), ma));
+            pStroke.setStrokeWidth(snappedChorus ? 3.6f : 3f);
+            canvas.drawCircle(knobX, cy, knobR + 1.6f, pStroke);
         }
-        // Centered 3-bar blue waveform glyph inside knob
-        int glyphCol = MotionKit.scaleAlpha(scrubbing ? Color.rgb(24, 108, 255) : Color.rgb(44, 128, 248), ma);
+        // Centered 3-bar waveform glyph inside knob (turns warm amber-gold when magnetically snapped to chorus!)
+        int glyphCol = MotionKit.scaleAlpha(
+            snappedChorus ? Color.rgb(222, 136, 14) : (scrubbing ? Color.rgb(24, 108, 255) : Color.rgb(44, 128, 248)),
+            ma
+        );
         pFill.setColor(glyphCol);
         float gw = 2.2f;
         float gGap = 4.4f;
@@ -4175,23 +4329,33 @@ final class CodaTvView extends View {
         canvas.drawRoundRect(knobX - gw * 0.5f, cy - ghMid, knobX + gw * 0.5f, cy + ghMid, 1.1f, 1.1f, pFill);
         canvas.drawRoundRect(knobX + gGap - gw * 0.5f, cy - ghSide, knobX + gGap + gw * 0.5f, cy + ghSide, 1.1f, 1.1f, pFill);
 
-        // 5. Floating Dark Pill Time Tooltip Bubble above Knob (pops up on focus / scrub!)
+        // 5. Floating Dark Pill Time Tooltip Bubble above Knob (glows warm gold when magnetically snapped to Chorus!)
         if (ex > 0.04f && ma > 0.25f) {
             float tipA = ex * ma;
             int pct = Math.round(f * 100f);
-            String tipText = scrubbing
-                ? (Models.formatTime(posMs) + " · " + pct + "%  ← → 拖动")
-                : (Models.formatTime(posMs) + " · " + pct + "%  按OK拖动");
-            setText(14f, Typeface.BOLD, MotionKit.scaleAlpha(Color.WHITE, tipA), Paint.Align.CENTER);
+            String tipText;
+            if (snappedChorus && hasChorus) {
+                tipText = "✦ " + Models.formatTime(chorus.startMs) + " · 已吸附高潮点";
+            } else if (scrubbing) {
+                tipText = Models.formatTime(posMs) + " · " + pct + "%  ← → 拖动";
+            } else {
+                tipText = Models.formatTime(posMs) + " · " + pct + "%  按OK拖动";
+            }
+            setText(14f, Typeface.BOLD,
+                MotionKit.scaleAlpha(snappedChorus ? Color.rgb(255, 228, 130) : Color.WHITE, tipA),
+                Paint.Align.CENTER);
             float bw = tp.measureText(tipText) + 26f;
             float bh = 28f;
             float bxCenter = clamp(knobX, x1 + bw * 0.5f, x2 - bw * 0.5f);
             float byBot = top - 10f - 6f * (1f - ex);
             tmpRect2.set(bxCenter - bw * 0.5f, byBot - bh, bxCenter + bw * 0.5f, byBot);
-            pFill.setColor(MotionKit.scaleAlpha(Color.argb(242, 16, 22, 36), tipA));
+            pFill.setColor(MotionKit.scaleAlpha(snappedChorus ? Color.argb(244, 38, 28, 12) : Color.argb(242, 16, 22, 36), tipA));
             canvas.drawRoundRect(tmpRect2, 14f, 14f, pFill);
-            pStroke.setColor(MotionKit.scaleAlpha(scrubbing ? Color.rgb(92, 182, 255) : Color.argb(135, 160, 206, 255), tipA));
-            pStroke.setStrokeWidth(1.6f);
+            pStroke.setColor(MotionKit.scaleAlpha(
+                snappedChorus ? Color.rgb(255, 208, 84) : (scrubbing ? Color.rgb(92, 182, 255) : Color.argb(135, 160, 206, 255)),
+                tipA
+            ));
+            pStroke.setStrokeWidth(snappedChorus ? 2.0f : 1.6f);
             canvas.drawRoundRect(tmpRect2, 14f, 14f, pStroke);
             canvas.drawText(tipText, bxCenter, byBot - 9f, tp);
         }
@@ -6011,18 +6175,16 @@ final class CodaTvView extends View {
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
             if (npControlFocus == 7) {
-                host.onSeekBy(-8_000L);
-                lastScrubActionMs = SystemClock.uptimeMillis();
+                seekByWithChorusMagnet(-8_000L);
             } else if (npControlFocus > 0 && npControlFocus <= 4) npControlFocus--;
             else if (npControlFocus == 6) npControlFocus = 5;
             else if (npControlFocus == 8) npControlFocus = 6;
-            else host.onSeekBy(-10_000L);
+            else seekByWithChorusMagnet(-10_000L);
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
             if (npControlFocus == 7) {
-                host.onSeekBy(8_000L);
-                lastScrubActionMs = SystemClock.uptimeMillis();
+                seekByWithChorusMagnet(8_000L);
             } else if (npControlFocus < 4) npControlFocus++;
             else if (npControlFocus == 5) npControlFocus = 6;
             else if (npControlFocus == 6) npControlFocus = 8;
@@ -6137,13 +6299,11 @@ final class CodaTvView extends View {
     private boolean handleMiniBarKey(int keyCode) {
         if (miniBarScrubbing) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-                host.onSeekBy(-8_000L);
-                lastScrubActionMs = SystemClock.uptimeMillis();
+                seekByWithChorusMagnet(-8_000L);
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                host.onSeekBy(8_000L);
-                lastScrubActionMs = SystemClock.uptimeMillis();
+                seekByWithChorusMagnet(8_000L);
                 return true;
             }
             if (isConfirm(keyCode) || keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
@@ -6892,21 +7052,28 @@ final class CodaTvView extends View {
             if (nowPlayingFullscreen) {
                 if (action == MotionEvent.ACTION_DOWN && ly >= 686 && ly <= 758 && lx >= 96 && lx <= 716) {
                     touchScrubbingNp = true;
-                    touchScrubFrac = clamp((lx - 112f) / (700f - 112f), 0f, 1f);
+                    touchSnappedChorus = false;
+                    touchScrubFrac = applyTouchChorusMagnet(clamp((lx - 112f) / (700f - 112f), 0f, 1f), audio.duration());
                     lastScrubActionMs = SystemClock.uptimeMillis();
                     invalidate();
                     return true;
                 }
                 if (touchScrubbingNp && action == MotionEvent.ACTION_MOVE) {
-                    touchScrubFrac = clamp((lx - 112f) / (700f - 112f), 0f, 1f);
+                    touchScrubFrac = applyTouchChorusMagnet(clamp((lx - 112f) / (700f - 112f), 0f, 1f), audio.duration());
                     lastScrubActionMs = SystemClock.uptimeMillis();
                     invalidate();
                     return true;
                 }
                 if (touchScrubbingNp && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
                     touchScrubbingNp = false;
+                    boolean wasSnapped = touchSnappedChorus;
+                    touchSnappedChorus = false;
                     long dur = audio.duration();
-                    if (dur > 0) host.onSeekTo(Math.round(dur * touchScrubFrac));
+                    if (dur > 0) {
+                        long targetMs = Math.round(dur * touchScrubFrac);
+                        host.onSeekTo(targetMs);
+                        if (wasSnapped) showToast("✦ 已磁吸至高潮点 " + Models.formatTime(targetMs));
+                    }
                     invalidate();
                     return true;
                 }
@@ -6915,21 +7082,28 @@ final class CodaTvView extends View {
                 float adjX = lx - shiftX;
                 if (action == MotionEvent.ACTION_DOWN && ly >= 962 && ly <= 1044 && adjX >= 848 && adjX <= 1296) {
                     touchScrubbingMini = true;
-                    touchScrubFrac = clamp((adjX - 858f) / (1284f - 858f), 0f, 1f);
+                    touchSnappedChorus = false;
+                    touchScrubFrac = applyTouchChorusMagnet(clamp((adjX - 858f) / (1284f - 858f), 0f, 1f), audio.duration());
                     lastScrubActionMs = SystemClock.uptimeMillis();
                     invalidate();
                     return true;
                 }
                 if (touchScrubbingMini && action == MotionEvent.ACTION_MOVE) {
-                    touchScrubFrac = clamp((adjX - 858f) / (1284f - 858f), 0f, 1f);
+                    touchScrubFrac = applyTouchChorusMagnet(clamp((adjX - 858f) / (1284f - 858f), 0f, 1f), audio.duration());
                     lastScrubActionMs = SystemClock.uptimeMillis();
                     invalidate();
                     return true;
                 }
                 if (touchScrubbingMini && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
                     touchScrubbingMini = false;
+                    boolean wasSnapped = touchSnappedChorus;
+                    touchSnappedChorus = false;
                     long dur = audio.duration();
-                    if (dur > 0) host.onSeekTo(Math.round(dur * touchScrubFrac));
+                    if (dur > 0) {
+                        long targetMs = Math.round(dur * touchScrubFrac);
+                        host.onSeekTo(targetMs);
+                        if (wasSnapped) showToast("✦ 已磁吸至高潮点 " + Models.formatTime(targetMs));
+                    }
                     invalidate();
                     return true;
                 }
