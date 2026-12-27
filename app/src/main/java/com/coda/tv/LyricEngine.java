@@ -22,8 +22,54 @@ import java.util.regex.Pattern;
  */
 final class LyricEngine {
     private static final Pattern LRC_TIME = Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]");
+    private static final Pattern LRC_OFFSET = Pattern.compile("^\\[offset:\\s*([+-]?\\d+)\\s*\\]$", Pattern.CASE_INSENSITIVE);
     private static final Pattern YRC_LINE = Pattern.compile("^\\[(\\d+),(\\d+)\\](.*)$");
     private static final Pattern YRC_WORD = Pattern.compile("\\((\\d+),(\\d+),\\d+\\)");
+
+    /**
+     * Parses native Qishui Music word-by-word synced lyrics from audioWithLyricsOption.lyrics.sentences[].
+     */
+    static Models.LyricBundle parseQishuiLyrics(JSONObject lyricsObj) {
+        if (lyricsObj == null) return new Models.LyricBundle(Collections.emptyList(), "");
+        JSONArray sentences = lyricsObj.optJSONArray("sentences");
+        if (sentences == null || sentences.length() == 0) {
+            return new Models.LyricBundle(Collections.emptyList(), "");
+        }
+        List<Models.LyricLine> lines = new ArrayList<>();
+        boolean hasWords = false;
+        for (int i = 0; i < sentences.length(); i++) {
+            JSONObject s = sentences.optJSONObject(i);
+            if (s == null) continue;
+            long startMs = s.optLong("startMs", -1L);
+            long endMs = s.optLong("endMs", -1L);
+            if (startMs < 0L) continue;
+            String text = s.optString("text", "").trim();
+            List<Models.LyricSyllable> syls = new ArrayList<>();
+            JSONArray words = s.optJSONArray("words");
+            if (words != null && words.length() > 1) {
+                StringBuilder joined = new StringBuilder();
+                for (int w = 0; w < words.length(); w++) {
+                    JSONObject wo = words.optJSONObject(w);
+                    if (wo == null) continue;
+                    String wt = wo.optString("text", "");
+                    if (wt.isEmpty()) continue;
+                    long ws = wo.optLong("startMs", startMs);
+                    long we = wo.optLong("endMs", Math.max(ws + 40L, endMs));
+                    syls.add(new Models.LyricSyllable(wt, ws, Math.max(ws + 30L, we)));
+                    joined.append(wt);
+                }
+                if (text.isEmpty()) text = joined.toString().trim();
+                if (!syls.isEmpty()) hasWords = true;
+            }
+            if (text.isEmpty() || isNoiseMetadataLine(text)) continue;
+            String trans = s.optString("translation", "").trim();
+            long durMs = endMs > startMs ? (endMs - startMs) : 3500L;
+            lines.add(new Models.LyricLine(startMs, Math.max(300L, durMs), text, trans, "", syls));
+        }
+        Collections.sort(lines, Comparator.comparingLong(a -> a.timeMs));
+        String label = hasWords ? "汽水官方 · 逐字歌词" : "汽水官方歌词";
+        return new Models.LyricBundle(lines, label);
+    }
 
     static Models.LyricBundle parseTtml(String xml, String sourceLabel) {
         if (xml == null || !xml.contains("<tt")) return new Models.LyricBundle(Collections.emptyList(), sourceLabel);
@@ -246,12 +292,18 @@ final class LyricEngine {
     static List<Models.LyricLine> parseLrc(String source) {
         List<Models.LyricLine> out = new ArrayList<>();
         if (source == null || source.isEmpty()) return out;
+        long offsetMs = 0L;
         String[] rawLines = source.split("\\r?\\n");
         for (String raw : rawLines) {
             String line = raw.trim();
             if (line.isEmpty()) continue;
             if (line.startsWith("{")) {
                 // Parse optional JSON line text only if meaningful; skip credits
+                continue;
+            }
+            Matcher om = LRC_OFFSET.matcher(line);
+            if (om.matches()) {
+                offsetMs = parseLongSafe(om.group(1));
                 continue;
             }
             Matcher m = LRC_TIME.matcher(line);
@@ -267,7 +319,8 @@ final class LyricEngine {
                     else if (frac.length() == 2) ms = parseLongSafe(frac) * 10;
                     else ms = parseLongSafe(frac.substring(0, 3));
                 }
-                timestamps.add(min * 60_000L + sec * 1000L + ms);
+                long adjusted = Math.max(0L, (min * 60_000L + sec * 1000L + ms) - offsetMs);
+                timestamps.add(adjusted);
                 lastEnd = m.end();
             }
             if (timestamps.isEmpty()) continue;

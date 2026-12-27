@@ -441,6 +441,7 @@ final class Models {
         final boolean isFallback;
         final boolean isTrial;
         final Map<String, String> headers;
+        final long trialStartMs;
 
         ResolvedStream(
             String url,
@@ -451,6 +452,19 @@ final class Models {
             boolean isTrial,
             Map<String, String> headers
         ) {
+            this(url, sourcePlatform, sourceLabel, qualityLabel, isFallback, isTrial, headers, 0L);
+        }
+
+        ResolvedStream(
+            String url,
+            Platform sourcePlatform,
+            String sourceLabel,
+            String qualityLabel,
+            boolean isFallback,
+            boolean isTrial,
+            Map<String, String> headers,
+            long trialStartMs
+        ) {
             this.url = safe(url);
             this.sourcePlatform = sourcePlatform == null ? Platform.NETEASE : sourcePlatform;
             this.sourceLabel = safe(sourceLabel, this.sourcePlatform.label);
@@ -458,6 +472,7 @@ final class Models {
             this.isFallback = isFallback;
             this.isTrial = isTrial;
             this.headers = headers == null ? new LinkedHashMap<>() : new LinkedHashMap<>(headers);
+            this.trialStartMs = Math.max(0L, trialStartMs);
         }
 
         String badgeText() {

@@ -168,6 +168,7 @@ final class MultiPlatformClient {
     private final ConcurrentHashMap<String, CachedTracks> playlistTracksCache = new ConcurrentHashMap<>();
 
     private final Map<String, String> ncmIdMatchCache = Collections.synchronizedMap(new LinkedHashMap<>());
+    private final ConcurrentHashMap<String, Models.LyricBundle> qishuiLyricsCache = new ConcurrentHashMap<>();
 
     private static final class CachedTracks {
         final List<Models.Track> tracks;
@@ -3084,8 +3085,10 @@ final class MultiPlatformClient {
 
             String url = optCleanString(item, "url");
             if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
-            boolean isTrial = !item.isNull("freeTrialInfo") && item.optJSONObject("freeTrialInfo") != null;
+            JSONObject trialObj = item.isNull("freeTrialInfo") ? null : item.optJSONObject("freeTrialInfo");
+            boolean isTrial = trialObj != null;
             if (isTrial && !allowTrial) return null;
+            long trialStartMs = isTrial ? Math.max(0L, trialObj.optLong("start", 0L) * 1000L) : 0L;
 
             int actualBr = item.optInt("br", 128000);
             String type = optCleanString(item, "type").toUpperCase(Locale.US);
@@ -3099,7 +3102,7 @@ final class MultiPlatformClient {
             headers.put("Referer", NETEASE + "/");
             boolean isFallback = track.platform != Models.Platform.NETEASE;
             return new Models.ResolvedStream(
-                url, Models.Platform.NETEASE, "网易云", qLabel, isFallback, isTrial, headers
+                url, Models.Platform.NETEASE, "网易云", qLabel, isFallback, isTrial, headers, trialStartMs
             );
         } catch (Exception ignored) {
             return null;
@@ -3160,10 +3163,11 @@ final class MultiPlatformClient {
 
                 if (targetSec > 30) {
                     long diff = Math.abs(durSec - targetSec);
-                    if (diff <= 5) score += 140;
-                    else if (diff <= 14) score += 95;
-                    else if (diff <= 28) score += 35;
-                    else score -= (int) Math.min(150, diff * 2);
+                    if (diff > 20) continue; // Reject MV intros / live edits whose duration drifts out of lyric sync!
+                    if (diff <= 3) score += 165;
+                    else if (diff <= 8) score += 120;
+                    else if (diff <= 14) score += 70;
+                    else score += 20;
                 }
 
                 String lower = rawTitle.toLowerCase(Locale.ROOT);
@@ -3178,13 +3182,16 @@ final class MultiPlatformClient {
                         score -= 160;
                     }
                     if (lower.contains("hi-res") || lower.contains("无损") || lower.contains("原唱")
-                        || lower.contains("原版") || lower.contains("官方") || lower.contains("录音室")
-                        || lower.contains("flac") || lower.contains("完整")) {
-                        score += 32;
+                        || lower.contains("原版") || lower.contains("官方音频") || lower.contains("纯享")
+                        || lower.contains("录音室") || lower.contains("flac") || lower.contains("完整")) {
+                        score += 45;
+                    }
+                    if (lower.contains("mv") || lower.contains("music video")) {
+                        score -= 42;
                     }
                 }
                 if (!targetIsLive && (lower.contains("演唱会") || lower.contains("live") || lower.contains("现场"))) {
-                    score -= 45;
+                    score -= 110;
                 }
                 if (score > bestScore) {
                     bestScore = score;
@@ -3351,14 +3358,12 @@ final class MultiPlatformClient {
         }
     }
 
-    // ---- Qishui Official Stream Resolver (music.douyin.com/qishui/share/track) ----
+    // ---- Qishui Official Stream & Native Lyric Resolver (music.douyin.com/qishui/share/track) ----
 
-    private Models.ResolvedStream tryQishuiOfficialForTrack(Models.Track track) {
-        if (track == null || track.platform != Models.Platform.QISHUI || track.platformId == null || track.platformId.isEmpty()) {
-            return null;
-        }
+    private JSONObject fetchQishuiShareOptionSync(String trackId) {
+        if (trackId == null || trackId.isEmpty()) return null;
         try {
-            String shareUrl = "https://music.douyin.com/qishui/share/track?track_id=" + URLEncoder.encode(track.platformId, "UTF-8");
+            String shareUrl = "https://music.douyin.com/qishui/share/track?track_id=" + URLEncoder.encode(trackId, "UTF-8");
             String ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("User-Agent", ua);
@@ -3379,6 +3384,34 @@ final class MultiPlatformClient {
             JSONObject loader = router.optJSONObject("loaderData");
             JSONObject page = loader == null ? null : loader.optJSONObject("track_page");
             JSONObject opt = page == null ? null : page.optJSONObject("audioWithLyricsOption");
+            if (opt != null) {
+                Models.LyricBundle parsed = LyricEngine.parseQishuiLyrics(opt.optJSONObject("lyrics"));
+                if (!parsed.isEmpty()) {
+                    qishuiLyricsCache.put(trackId, parsed);
+                }
+            }
+            return opt;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private Models.LyricBundle fetchQishuiLyricsSync(String trackId) {
+        if (trackId == null || trackId.isEmpty()) return null;
+        Models.LyricBundle cached = qishuiLyricsCache.get(trackId);
+        if (cached != null && !cached.isEmpty()) return cached;
+        fetchQishuiShareOptionSync(trackId);
+        Models.LyricBundle loaded = qishuiLyricsCache.get(trackId);
+        return (loaded != null && !loaded.isEmpty()) ? loaded : null;
+    }
+
+    private Models.ResolvedStream tryQishuiOfficialForTrack(Models.Track track) {
+        if (track == null || track.platform != Models.Platform.QISHUI || track.platformId == null || track.platformId.isEmpty()) {
+            return null;
+        }
+        try {
+            String ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+            JSONObject opt = fetchQishuiShareOptionSync(track.platformId);
             if (opt == null) return null;
 
             String audioUrl = optCleanString(opt, "url");
@@ -3402,6 +3435,8 @@ final class MultiPlatformClient {
 
             boolean isShortClip = (contentLen > 0 && contentLen < 1_100_000L)
                 && (track.durationMs <= 0 || track.durationMs > 75_000L);
+            double previewStartSec = opt.optDouble("previewStart", 0.0);
+            long trialStartMs = (isShortClip && previewStartSec > 0.5) ? Math.round(previewStartSec * 1000.0) : 0L;
             Map<String, String> playHeaders = new LinkedHashMap<>();
             playHeaders.put("User-Agent", ua);
             playHeaders.put("Referer", "https://music.douyin.com/");
@@ -3412,7 +3447,8 @@ final class MultiPlatformClient {
                 isShortClip ? "官方试听 M4A" : "官方原声 M4A",
                 false,
                 isShortClip,
-                playHeaders
+                playHeaders,
+                trialStartMs
             );
         } catch (Exception ignored) {
             return null;
@@ -3466,44 +3502,60 @@ final class MultiPlatformClient {
     }
 
     /**
-     * Strictly enforces BOTH title AND original-artist agreement, and rejects fake covers
-     * (like "晴天 (原唱 周杰伦) - RyaVocal") so cross-platform playback NEVER plays a cover!
+     * Strictly enforces title, original-artist, version (Live/Remix) AND duration agreement,
+     * rejecting fake covers & mismatched versions so cross-platform audio and lyrics NEVER desync!
      */
     private static Models.Track pickStrictOriginalMatch(Models.Track target, List<Models.Track> candidates) {
         if (candidates == null || candidates.isEmpty()) return null;
         String wantTitle = normalizeKey(target.name);
         String wantArtist = normalizeKey(primaryArtistOf(target.artist));
+        if (wantTitle.isEmpty()) return null;
         boolean targetIsDeriv = isCoverOrDerivative(target.name);
+        boolean targetIsLive = isLiveVersion(target.name);
 
         Models.Track best = null;
         int bestScore = Integer.MIN_VALUE;
         for (Models.Track c : candidates) {
             if (!targetIsDeriv && isCoverOrDerivative(c.name)) continue;
+            if (!targetIsLive && isLiveVersion(c.name)) continue;
 
             String cTitle = normalizeKey(c.name);
-            String cArtist = normalizeKeepBrackets(c.artist);
+            if (cTitle.isEmpty()) continue;
+            String cArtistFull = normalizeKeepBrackets(c.artist);
+            String cPrimaryArtist = normalizeKey(primaryArtistOf(c.artist));
             boolean artistOk = wantArtist.isEmpty()
-                || (!cArtist.isEmpty() && (cArtist.contains(wantArtist) || wantArtist.contains(normalizeKey(primaryArtistOf(c.artist)))));
-            if (!artistOk) continue; // STRICT original-artist gate!
+                || (!cArtistFull.isEmpty() && cArtistFull.contains(wantArtist))
+                || (!cPrimaryArtist.isEmpty() && cPrimaryArtist.length() >= 2 && wantArtist.contains(cPrimaryArtist));
+            if (!artistOk) continue; // STRICT original-artist gate (guards empty-string trap!)
 
             int score = 0;
-            if (cTitle.equals(wantTitle)) score += 120;
-            else if (cTitle.contains(wantTitle) || wantTitle.contains(cTitle)) score += 70;
-            else continue;
+            if (cTitle.equals(wantTitle)) {
+                score += 130;
+            } else if (wantTitle.length() > 2 && cTitle.length() > 2
+                && (cTitle.contains(wantTitle) || wantTitle.contains(cTitle))) {
+                float ratio = Math.min(cTitle.length(), wantTitle.length()) / (float) Math.max(cTitle.length(), wantTitle.length());
+                if (ratio < 0.65f) continue; // Prevent short-substring false matches!
+                score += 70;
+            } else {
+                continue;
+            }
 
             score += 80; // artist matched
             if (target.durationMs > 0 && c.durationMs > 0) {
                 long diffSec = Math.abs(target.durationMs - c.durationMs) / 1000L;
-                if (diffSec <= 6) score += 40;
-                else if (diffSec <= 18) score += 20;
-                else if (diffSec > 40) score -= 45;
+                long maxAllowed = targetIsDeriv ? 12L : 25L;
+                if (diffSec > maxAllowed) continue; // HARD duration gate prevents wrong-version / out-of-sync lyrics!
+                if (diffSec <= 4) score += 50;
+                else if (diffSec <= 10) score += 30;
+                else if (diffSec <= 18) score += 10;
+                else score -= 25;
             }
             if (score > bestScore) {
                 bestScore = score;
                 best = c;
             }
         }
-        return bestScore >= 140 ? best : null;
+        return bestScore >= 165 ? best : null;
     }
 
     private boolean verifyStreamLooksFull(String url) {
@@ -3521,7 +3573,7 @@ final class MultiPlatformClient {
         }
     }
 
-    // ---- Multi-Source Lyrics (Parallel AMLL TTML + NetEase YRC + QQ LRC) ----
+    // ---- Multi-Source Lyrics (Native Exact-ID First: Qishui / QQ / NetEase -> AMLL -> Verified Fallback) ----
 
     void fetchLyrics(Models.Track track, Callback<Models.LyricBundle> cb) {
         if (track == null) {
@@ -3529,39 +3581,93 @@ final class MultiPlatformClient {
             return;
         }
         run(cb, () -> {
-            String ncmId = (track.platform == Models.Platform.NETEASE) ? track.platformId : findMatchingNeteaseId(track);
-            String qqMid = (track.platform == Models.Platform.QQ) ? track.platformId : "";
-            if (qqMid.isEmpty() && track.platform != Models.Platform.LOCAL) {
+            // 1. QISHUI track: ALWAYS prioritize native Qishui word-by-word lyrics for this exact track_id!
+            if (track.platform == Models.Platform.QISHUI && !track.platformId.isEmpty()) {
+                Models.LyricBundle qishuiNative = fetchQishuiLyricsSync(track.platformId);
+                if (qishuiNative != null && !qishuiNative.isEmpty()) {
+                    return qishuiNative;
+                }
+            }
+
+            // 2. QQ track: prioritize EXACT native QQ songMID (AMLL qq-lyrics + QQ official PlayLyricInfo)!
+            if (track.platform == Models.Platform.QQ && !track.platformId.isEmpty()) {
+                final String exactQqMid = track.platformId;
+                Future<Models.LyricBundle> fAmllQq = isAmllEnabled()
+                    ? subExecutor.submit(() -> fetchAmllTtmlSync("qq-lyrics/" + exactQqMid + ".ttml")) : null;
+                Future<Models.LyricBundle> fQqNative = subExecutor.submit(() -> fetchQqLyricsSync(exactQqMid));
+
+                Models.LyricBundle amllQq = fAmllQq == null ? null : safeFuture(fAmllQq, null, 4);
+                if (amllQq != null && !amllQq.isEmpty()) return amllQq;
+
+                Models.LyricBundle qqNative = safeFuture(fQqNative, null, 5);
+                if (qqNative != null && !qqNative.isEmpty()) return qqNative;
+
+                // Only if exact QQ lyrics were absent, fall back to strictly verified NetEase match
+                String matchedNcm = findMatchingNeteaseId(track);
+                if (matchedNcm != null && !matchedNcm.isEmpty()) {
+                    Models.LyricBundle ncmFb = fetchNeteaseLyricsSync(matchedNcm);
+                    if (ncmFb != null && !ncmFb.isEmpty()) return ncmFb;
+                }
+                return new Models.LyricBundle(Collections.emptyList(), "暂无歌词");
+            }
+
+            // 3. NETEASE track: prioritize EXACT native NetEase ID (AMLL ncm-lyrics + NetEase official YRC/LRC)!
+            if (track.platform == Models.Platform.NETEASE && !track.platformId.isEmpty()) {
+                final String exactNcmId = track.platformId;
+                Future<Models.LyricBundle> fAmllNcm = isAmllEnabled()
+                    ? subExecutor.submit(() -> fetchAmllTtmlSync("ncm-lyrics/" + exactNcmId + ".ttml")) : null;
+                Future<Models.LyricBundle> fNcmNative = subExecutor.submit(() -> fetchNeteaseLyricsSync(exactNcmId));
+
+                Models.LyricBundle amllNcm = fAmllNcm == null ? null : safeFuture(fAmllNcm, null, 4);
+                if (amllNcm != null && !amllNcm.isEmpty()) return amllNcm;
+
+                Models.LyricBundle ncmNative = safeFuture(fNcmNative, null, 5);
+                if (ncmNative != null && !ncmNative.isEmpty()) return ncmNative;
+
+                // Only if exact NetEase lyrics were absent, fall back to strictly verified QQ match
                 try {
-                    List<Models.Track> qqCands = searchQqSync(track.name + " " + primaryArtistOf(track.artist), 4);
+                    List<Models.Track> qqCands = searchQqSync(searchTitleOf(track.name) + " " + primaryArtistOf(track.artist), 6);
+                    Models.Track bestQq = pickStrictOriginalMatch(track, qqCands);
+                    if (bestQq != null && !bestQq.platformId.isEmpty()) {
+                        Models.LyricBundle qqFb = fetchQqLyricsSync(bestQq.platformId);
+                        if (qqFb != null && !qqFb.isEmpty()) return qqFb;
+                    }
+                } catch (Exception ignored) {
+                }
+                return new Models.LyricBundle(Collections.emptyList(), "暂无歌词");
+            }
+
+            // 4. Other platforms (KuWo / KuGou / Local / Qishui-no-native-lyric): strict verified match only!
+            String ncmId = findMatchingNeteaseId(track);
+            String qqMid = "";
+            if (track.platform != Models.Platform.LOCAL) {
+                try {
+                    List<Models.Track> qqCands = searchQqSync(searchTitleOf(track.name) + " " + primaryArtistOf(track.artist), 6);
                     Models.Track bestQq = pickStrictOriginalMatch(track, qqCands);
                     if (bestQq != null) qqMid = bestQq.platformId;
                 } catch (Exception ignored) {
                 }
             }
             final String finalQqMid = qqMid;
+            final String finalNcmId = ncmId;
 
             Future<Models.LyricBundle> fAmll = isAmllEnabled() ? subExecutor.submit(() -> {
                 Models.LyricBundle b = null;
                 if (!finalQqMid.isEmpty()) b = fetchAmllTtmlSync("qq-lyrics/" + finalQqMid + ".ttml");
-                if ((b == null || b.isEmpty()) && ncmId != null && !ncmId.isEmpty()) {
-                    b = fetchAmllTtmlSync("ncm-lyrics/" + ncmId + ".ttml");
+                if ((b == null || b.isEmpty()) && finalNcmId != null && !finalNcmId.isEmpty()) {
+                    b = fetchAmllTtmlSync("ncm-lyrics/" + finalNcmId + ".ttml");
                 }
                 return b;
             }) : null;
-
-            Future<Models.LyricBundle> fNcm = (ncmId != null && !ncmId.isEmpty())
-                ? subExecutor.submit(() -> fetchNeteaseLyricsSync(ncmId)) : null;
-
+            Future<Models.LyricBundle> fNcm = (finalNcmId != null && !finalNcmId.isEmpty())
+                ? subExecutor.submit(() -> fetchNeteaseLyricsSync(finalNcmId)) : null;
             Future<Models.LyricBundle> fQq = !finalQqMid.isEmpty()
                 ? subExecutor.submit(() -> fetchQqLyricsSync(finalQqMid)) : null;
 
             Models.LyricBundle amll = fAmll == null ? null : safeFuture(fAmll, null, 4);
             if (amll != null && !amll.isEmpty()) return amll;
-
             Models.LyricBundle ncmBundle = fNcm == null ? null : safeFuture(fNcm, null, 5);
             if (ncmBundle != null && !ncmBundle.isEmpty()) return ncmBundle;
-
             Models.LyricBundle qqBundle = fQq == null ? null : safeFuture(fQq, null, 5);
             if (qqBundle != null && !qqBundle.isEmpty()) return qqBundle;
 

@@ -661,6 +661,7 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             public void onSuccess(Models.ResolvedStream stream) {
                 if (destroyed || gen != playbackGeneration) return;
                 audio.play(track, stream, resumePosMs);
+                tvView.updatePaletteFromTrack(track);
                 if (stream.isFallback) {
                     tvView.showToast("已智能匹配原唱：" + stream.sourceLabel + " · " + stream.qualityLabel);
                 } else if (stream.isTrial) {
@@ -679,14 +680,14 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         client.fetchLyrics(track, new MultiPlatformClient.Callback<Models.LyricBundle>() {
             @Override
             public void onSuccess(Models.LyricBundle value) {
-                if (destroyed || gen != playbackGeneration) return;
-                tvView.setLyrics(value);
+                if (destroyed) return;
+                tvView.setLyrics(track.id, value);
             }
 
             @Override
             public void onError(String message) {
-                if (!destroyed && gen == playbackGeneration) {
-                    tvView.setLyrics(new Models.LyricBundle(new ArrayList<>(), "暂无歌词"));
+                if (!destroyed) {
+                    tvView.setLyrics(track.id, new Models.LyricBundle(new ArrayList<>(), "暂无歌词"));
                 }
             }
         });
@@ -696,22 +697,6 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             public void onSuccess(List<Models.CommentItem> value) {
                 if (destroyed || gen != playbackGeneration) return;
                 tvView.setComments(value);
-            }
-
-            @Override
-            public void onError(String message) {
-            }
-        });
-
-        client.fetchSongVisuals(track, new MultiPlatformClient.Callback<Models.SongVisuals>() {
-            @Override
-            public void onSuccess(Models.SongVisuals value) {
-                if (destroyed || gen != playbackGeneration) return;
-                tvView.setCurrentVisuals(value);
-                if (value != null) {
-                    if (!value.hdCoverUrl.isEmpty()) loadCoverAsync(value.hdCoverUrl);
-                    if (!value.artistPhotoUrl.isEmpty()) loadCoverAsync(value.artistPhotoUrl);
-                }
             }
 
             @Override

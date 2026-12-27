@@ -347,15 +347,13 @@ final class CodaTvView extends View {
     private int detailTrackIdx = 0;
     private int detailScroll = 0;
 
-    // Full-Screen Now Playing (npRightPanel: 0=歌词, 1=氛围, 2=热评, 3=队列)
+    // Full-Screen Now Playing (npRightPanel: 0=歌词, 1=热评, 2=队列)
     private boolean nowPlayingFullscreen = false;
     private int npControlFocus = 2;
     private int npRightPanel = 0;
     private int npRightFocusIdx = 0;
     private float lyricScrollY = 0f;
-    private int atmosphereStyle = 0; // 0=黑胶画廊, 1=大画幅氛围封面
-    private float vinylAngle = 0f;
-    private float tonearmDeg = 6f;
+    private String lastLyricScrollTrackId = "";
     private int commentsScroll = 0;
     private int queueScroll = 0;
 
@@ -390,8 +388,8 @@ final class CodaTvView extends View {
     private List<Models.Track> currentQueue = new ArrayList<>();
     private int currentQueueIdx = -1;
     private Models.Track pendingDisplayTrack = null;
-    private Models.LyricBundle currentLyrics = new Models.LyricBundle(Collections.emptyList(), "");
-    private Models.SongVisuals currentVisuals = null;
+    private final java.util.LinkedHashMap<String, Models.LyricBundle> lyricsByTrackId = new java.util.LinkedHashMap<>();
+    private static final Models.LyricBundle LOADING_LYRICS = new Models.LyricBundle(Collections.emptyList(), "正在匹配逐字歌词...");
     private List<Models.CommentItem> currentComments = new ArrayList<>();
     private Models.PlayMode playMode = Models.PlayMode.SEQUENCE;
 
@@ -838,12 +836,12 @@ final class CodaTvView extends View {
 
     void setNowPlayingTrack(Models.Track track) {
         pendingDisplayTrack = track;
-        currentLyrics = new Models.LyricBundle(Collections.emptyList(), "正在匹配逐字歌词...");
-        currentVisuals = null;
         currentComments = new ArrayList<>();
-        lyricScrollY = 0f;
         commentsScroll = 0;
-        updatePaletteFromTrack(track);
+        if (audio.currentTrack() == null || (track != null && track.id.equals(audio.currentTrack().id))) {
+            lyricScrollY = 0f;
+            updatePaletteFromTrack(track);
+        }
         invalidate();
     }
 
@@ -852,9 +850,18 @@ final class CodaTvView extends View {
         return t != null ? t : pendingDisplayTrack;
     }
 
-    void setCurrentVisuals(Models.SongVisuals visuals) {
-        currentVisuals = visuals;
-        invalidate();
+    private Models.LyricBundle activeLyrics() {
+        Models.Track cur = activeDisplayTrack();
+        if (cur == null || cur.id.isEmpty()) return new Models.LyricBundle(Collections.emptyList(), "");
+        Models.LyricBundle b = lyricsByTrackId.get(cur.id);
+        return b != null ? b : LOADING_LYRICS;
+    }
+
+    private static long lyricPositionMs(long rawPosMs, Models.ResolvedStream stream) {
+        if (stream != null && stream.isTrial && stream.trialStartMs > 0L) {
+            return rawPosMs + stream.trialStartMs;
+        }
+        return rawPosMs;
     }
 
     void updatePaletteFromTrack(Models.Track track) {
@@ -868,14 +875,20 @@ final class CodaTvView extends View {
 
     void onCoverBitmapLoaded(String url, Bitmap bmp) {
         Models.Track cur = activeDisplayTrack();
-        if (cur != null && (url.equals(cur.coverUrl) || (currentVisuals != null && url.equals(currentVisuals.hdCoverUrl)))) {
+        if (cur != null && url.equals(cur.coverUrl)) {
             targetPalette = ArtworkPalette.extract(bmp, url);
         }
         invalidate();
     }
 
-    void setLyrics(Models.LyricBundle bundle) {
-        currentLyrics = bundle == null ? new Models.LyricBundle(Collections.emptyList(), "") : bundle;
+    void setLyrics(String trackId, Models.LyricBundle bundle) {
+        if (trackId == null || trackId.isEmpty()) return;
+        Models.LyricBundle safe = bundle == null ? new Models.LyricBundle(Collections.emptyList(), "暂无歌词") : bundle;
+        lyricsByTrackId.put(trackId, safe);
+        while (lyricsByTrackId.size() > 12) {
+            String oldest = lyricsByTrackId.keySet().iterator().next();
+            lyricsByTrackId.remove(oldest);
+        }
         invalidate();
     }
 
@@ -4288,7 +4301,8 @@ final class CodaTvView extends View {
             float hdrDy = -16f * (1f - hdrT);
             setText(16, Typeface.BOLD, Color.argb(Math.round(175f * hdrT), 255, 255, 255), Paint.Align.LEFT);
             canvas.drawText("听屿 lsleon  ·  沉浸播放", 112, 54f + hdrDy, tp);
-            String rightHint = (currentLyrics.sourceLabel.isEmpty() ? "" : currentLyrics.sourceLabel + "  ·  ")
+            Models.LyricBundle curLyr = activeLyrics();
+            String rightHint = (curLyr.sourceLabel.isEmpty() ? "" : curLyr.sourceLabel + "  ·  ")
                 + "↑ 浏览右侧列表  ·  菜单键 换源  ·  返回键 回到列表";
             setText(15, Typeface.NORMAL, Color.argb(Math.round(155f * hdrT), 232, 240, 255), Paint.Align.RIGHT);
             canvas.drawText(rightHint, 1812, 54f + hdrDy, tp);
@@ -4387,7 +4401,8 @@ final class CodaTvView extends View {
         }
 
         // Bottom Left 3-Pill Action Row with per-pill staggered lift (视图切换 | 音源换源 | 锁屏氛围)
-        String[] panelNames = {"歌词", "氛围", "热评", "队列"};
+        String[] panelNames = {"歌词", "热评", "队列"};
+        npRightPanel = clampInt(npRightPanel, 0, panelNames.length - 1);
         float pillCloseT = closing ? MotionKit.easeOutCubic(MotionKit.clamp01((npT - 0.58f) / 0.38f)) : 1f;
         float[] pillCenters = {205f, 406f, 607f};
         float[] pillLefts = {112f, 313f, 514f};
@@ -4415,7 +4430,7 @@ final class CodaTvView extends View {
             canvas.restore();
         }
 
-        // Right Column: 4-Tab Pills cascading in one-by-one + Per-Line Cascading Lyrics Waterfall!
+        // Right Column: 3-Tab Pills (歌词 | 热评 | 队列) + Per-Line Cascading Lyrics Waterfall!
         float tabW = 112f;
         float tabX = 812f;
         npRightTabPill.setTarget(812f + npRightPanel * (tabW + 12f), tabW, 1f);
@@ -4453,21 +4468,15 @@ final class CodaTvView extends View {
             float rpT = sectionStagger(npRightSwitchMs, 0, 280);
             long lyricCascadeStart = entering ? npEnterStartMs : 0L;
             float colAlpha = entering ? 1f : rightT;
+            long lyricPos = lyricPositionMs(pos, stream);
             canvas.save();
             canvas.clipRect(780, 144, 1848, 1026);
             if (npRightPanel == 0) {
                 // Karaoke lyrics handle their OWN per-line horizontal+vertical staggered waterfall!
                 if (!entering && closeDx > 0.3f) canvas.translate(closeDx, 0f);
                 else if (!entering && rpT < 0.99f) canvas.translate(22f * (1f - rpT), 0f);
-                drawKaraokeLyricsColumn(canvas, dt, pos, colAlpha, lyricCascadeStart);
+                drawKaraokeLyricsColumn(canvas, dt, lyricPos, colAlpha, lyricCascadeStart);
             } else if (npRightPanel == 1) {
-                float atmT = entering ? sectionStagger(npEnterStartMs, 310, 320) : rightT;
-                if (atmT > 0.015f) {
-                    float totalDx = (entering ? 48f * (1f - atmT) : closeDx) + (!entering && rpT < 0.99f ? 22f * (1f - rpT) : 0f);
-                    if (totalDx > 0.3f) canvas.translate(totalDx, 0f);
-                    drawAtmosphereColumn(canvas, dt, playing, pos, atmT);
-                }
-            } else if (npRightPanel == 2) {
                 if (closeDx > 0.3f) canvas.translate(closeDx, 0f);
                 drawCommentsColumn(canvas, colAlpha);
             } else {
@@ -4646,10 +4655,10 @@ final class CodaTvView extends View {
         pFill.setShader(null);
 
         // 3e) Silky Rolling + Progressive Karaoke-Sweep 2-Line Lyrics (zero FBO, 60fps spring!)
-        List<Models.LyricLine> lines = currentLyrics.lines;
+        List<Models.LyricLine> lines = activeLyrics().lines;
         if (!lines.isEmpty()) {
             drawFluidRollingLyrics(
-                canvas, cur, lines, pos,
+                canvas, cur, lines, lyricPositionMs(pos, stream),
                 rx, rx - 8f, rx + maxW + 8f,
                 648f, 784f, 702f, 46f, maxW,
                 37f, 24f, Paint.Align.LEFT, a, false
@@ -4796,13 +4805,21 @@ final class CodaTvView extends View {
     }
 
     private void drawKaraokeLyricsColumn(Canvas canvas, float dt, long posMs, float panelAlpha, long cascadeStartMs) {
-        List<Models.LyricLine> lines = currentLyrics.lines;
+        Models.Track cur = activeDisplayTrack();
+        String tid = cur == null ? "" : cur.id;
+        if (!tid.equals(lastLyricScrollTrackId)) {
+            lastLyricScrollTrackId = tid;
+            lyricScrollY = 0f;
+        }
+
+        Models.LyricBundle bundle = activeLyrics();
+        List<Models.LyricLine> lines = bundle.lines;
         if (lines.isEmpty()) {
             float emptyT = cascadeStartMs > 0L ? sectionStagger(cascadeStartMs, 320, 300) : 1f;
             float a = panelAlpha * emptyT;
             if (a <= 0.015f) return;
             setText(30, Typeface.BOLD, Color.argb(Math.round(175f * a), 255, 255, 255), Paint.Align.LEFT);
-            canvas.drawText(currentLyrics.sourceLabel.isEmpty() ? "纯音乐 / 暂无歌词" : currentLyrics.sourceLabel, 820f + 42f * (1f - emptyT), 520f + 16f * (1f - emptyT), tp);
+            canvas.drawText(bundle.sourceLabel.isEmpty() ? "纯音乐 / 暂无歌词" : bundle.sourceLabel, 820f + 42f * (1f - emptyT), 520f + 16f * (1f - emptyT), tp);
             return;
         }
 
@@ -4811,12 +4828,22 @@ final class CodaTvView extends View {
             ? clampInt(npRightFocusIdx, 0, lines.size() - 1)
             : Math.max(0, activeIdx);
 
+        // Balanced symmetrical vertical rhythm:
+        // Inactive 34px (ascent ~29, descent ~7), Active 44px (ascent ~38, descent ~9)
+        // Base pitch 72px -> inactive visual gap 36px; active nudged +4px above & 74px to next ->
+        // visual gap above active = 31px, visual gap below active = 36px (harmonious & symmetrical!)
         float[] heights = new float[lines.size()];
         float[] yOffsets = new float[lines.size()];
         float runningY = 0f;
         for (int i = 0; i < lines.size(); i++) {
             Models.LyricLine line = lines.get(i);
-            float lh = (i == activeIdx ? 92f : 74f) + (line.translation.isEmpty() ? 0f : 38f);
+            boolean active = (i == activeIdx);
+            if (active && i > 0) {
+                runningY += 4f; // Subtle top cushion to balance larger active ascent
+            }
+            float basePitch = active ? 74f : 72f;
+            float transExtra = line.translation.isEmpty() ? 0f : (active ? 38f : 34f);
+            float lh = basePitch + transExtra;
             yOffsets[i] = runningY;
             heights[i] = lh;
             runningY += lh;
@@ -4848,7 +4875,7 @@ final class CodaTvView extends View {
             int dist = Math.abs(i - focusIdx);
 
             if (isRemoteFocused) {
-                tmpRect.set(lineX - 24, lineY - 42, lineX + maxW + 10, lineY + (line.translation.isEmpty() ? 22 : 56));
+                tmpRect.set(lineX - 24, lineY - 40, lineX + maxW + 10, lineY + (line.translation.isEmpty() ? 20 : 52));
                 pFill.setColor(Color.argb(Math.round(46f * lineAlpha), 255, 255, 255));
                 canvas.drawRoundRect(tmpRect, 18, 18, pFill);
             }
@@ -4856,12 +4883,12 @@ final class CodaTvView extends View {
             if (isActive) {
                 drawActiveKaraokeLine(canvas, line, posMs, lineX, lineY, maxW, lineAlpha);
             } else {
-                int alpha = Math.round((dist == 1 ? 112 : (dist == 2 ? 74 : (dist == 3 ? 46 : 26))) * lineAlpha);
-                setText(35, Typeface.BOLD, Color.argb(alpha, 255, 255, 255), Paint.Align.LEFT);
+                int alpha = Math.round((dist == 1 ? 116 : (dist == 2 ? 76 : (dist == 3 ? 46 : 26))) * lineAlpha);
+                setText(34, Typeface.BOLD, Color.argb(alpha, 255, 255, 255), Paint.Align.LEFT);
                 canvas.drawText(ellipsize(line.text, maxW), lineX, lineY, tp);
                 if (!line.translation.isEmpty()) {
-                    setText(22, Typeface.NORMAL, Color.argb(Math.round(Math.max(18, (dist == 1 ? 98 : 54)) * lineAlpha), 232, 240, 255), Paint.Align.LEFT);
-                    canvas.drawText(ellipsize(line.translation, maxW), lineX, lineY + 36, tp);
+                    setText(21, Typeface.NORMAL, Color.argb(Math.round(Math.max(18, (dist == 1 ? 100 : 54)) * lineAlpha), 232, 240, 255), Paint.Align.LEFT);
+                    canvas.drawText(ellipsize(line.translation, maxW), lineX, lineY + 32, tp);
                 }
             }
         }
@@ -4870,7 +4897,7 @@ final class CodaTvView extends View {
     private void drawActiveKaraokeLine(Canvas canvas, Models.LyricLine line, long posMs, float x, float y, float maxW, float panelAlpha) {
         final float origX = x;
         final float origY = y;
-        setText(45, Typeface.BOLD, Color.argb(Math.round(95f * panelAlpha), 255, 255, 255), Paint.Align.LEFT);
+        setText(44, Typeface.BOLD, Color.argb(Math.round(95f * panelAlpha), 255, 255, 255), Paint.Align.LEFT);
         String fullText = line.text;
         float fullWidth = tp.measureText(fullText);
         float scale = fullWidth > maxW ? (maxW / fullWidth) : 1f;
@@ -4910,7 +4937,7 @@ final class CodaTvView extends View {
         canvas.drawText(fullText, x, y, tp);
 
         canvas.save();
-        canvas.clipRect(x - 12, y - 64, highlightX + 2, y + 26);
+        canvas.clipRect(x - 12, y - 62, highlightX + 2, y + 24);
         tp.setColor(Color.argb(Math.round(255f * panelAlpha), 255, 255, 255));
         if (panelAlpha >= 0.96f) {
             tp.setShadowLayer(16f, 0f, 0f, withAlpha(curAccent, 210));
@@ -4921,285 +4948,9 @@ final class CodaTvView extends View {
         canvas.restore();
 
         if (!line.translation.isEmpty()) {
-            setText(25, Typeface.NORMAL, Color.argb(Math.round(215f * panelAlpha), 240, 246, 255), Paint.Align.LEFT);
-            canvas.drawText(ellipsize(line.translation, maxW), origX, origY + 44, tp);
+            setText(23, Typeface.NORMAL, Color.argb(Math.round(215f * panelAlpha), 240, 246, 255), Paint.Align.LEFT);
+            canvas.drawText(ellipsize(line.translation, maxW), origX, origY + 34, tp);
         }
-    }
-
-    private void drawAtmosphereColumn(Canvas canvas, float dt, boolean playing, long posMs, float panelAlpha) {
-        if (playing) {
-            vinylAngle = (vinylAngle + dt * 36f) % 360f;
-        }
-        float targetArm = playing ? 22f : 4f;
-        tonearmDeg += (targetArm - tonearmDeg) * Math.min(1f, dt * 6f);
-
-        Models.Track cur = activeDisplayTrack();
-        Models.SongVisuals vis = currentVisuals;
-        String hdCoverUrl = (vis != null && !vis.hdCoverUrl.isEmpty()) ? vis.hdCoverUrl : (cur == null ? "" : cur.coverUrl);
-        Bitmap cover = host.lookupBitmap(hdCoverUrl);
-        if (cover == null && cur != null && !cur.coverUrl.isEmpty()) cover = host.lookupBitmap(cur.coverUrl);
-        Bitmap artistPhoto = (vis != null && !vis.artistPhotoUrl.isEmpty()) ? host.lookupBitmap(vis.artistPhotoUrl) : null;
-
-        // Ambient Visual Showcase Card (x=812..1816, y=154..806)
-        RectF stage = new RectF(812, 154, 1816, 806);
-        boolean rightFocused = (focusZone == FocusZone.NOW_PLAYING_RIGHT);
-
-        canvas.save();
-        clipPath.reset();
-        clipPath.addRoundRect(stage, 32, 32, Path.Direction.CW);
-        canvas.clipPath(clipPath);
-
-        // Deep tinted dark glass backdrop inside card
-        pFill.setShader(new LinearGradient(
-            stage.left, stage.top, stage.right, stage.bottom,
-            withAlpha(curPrimary, 145),
-            withAlpha(curDeep, 235),
-            Shader.TileMode.CLAMP
-        ));
-        canvas.drawRect(stage, pFill);
-        pFill.setShader(null);
-
-        if (atmosphereStyle == 1) {
-            // ---- Style 1: 大画幅歌曲氛围画廊 (Full-Bleed Cinematic Artwork + Slow Ken-Burns + Artist Portrait) ----
-            Bitmap heroImg = (artistPhoto != null) ? artistPhoto : cover;
-            if (heroImg != null) {
-                float zoom = 1.04f + 0.045f * (float) Math.sin(fluidPhase * 0.55f);
-                float panX = 18f * (float) Math.sin(fluidPhase * 0.42f);
-                float panY = 12f * (float) Math.cos(fluidPhase * 0.36f);
-                canvas.save();
-                canvas.translate(stage.centerX() + panX, stage.centerY() + panY);
-                canvas.scale(zoom, zoom);
-                canvas.translate(-stage.centerX(), -stage.centerY());
-                pBitmap.setAlpha(225);
-                drawRoundedBitmap(canvas, heroImg, stage, 0);
-                pBitmap.setAlpha(255);
-                canvas.restore();
-            }
-            pFill.setShader(new LinearGradient(
-                stage.left, stage.top, stage.left, stage.bottom,
-                new int[]{Color.argb(55, 6, 8, 16), Color.argb(25, 6, 8, 16), Color.argb(195, 6, 8, 16)},
-                new float[]{0f, 0.45f, 1f},
-                Shader.TileMode.CLAMP
-            ));
-            canvas.drawRect(stage, pFill);
-            pFill.setShader(null);
-
-            drawGlowOrb(canvas, stage.left + 210 + 70 * (float) Math.sin(fluidPhase * 0.7f), stage.top + 170, 220, withAlpha(curAccent, 95));
-            drawGlowOrb(canvas, stage.right - 180 + 60 * (float) Math.cos(fluidPhase * 0.6f), stage.top + 250, 200, withAlpha(curPrimary, 85));
-
-            if (cover != null && heroImg == artistPhoto) {
-                RectF miniArt = new RectF(stage.left + 38, stage.bottom - 208, stage.left + 168, stage.bottom - 78);
-                pFill.setColor(Color.argb(120, 0, 0, 0));
-                canvas.drawRoundRect(new RectF(miniArt.left + 4, miniArt.top + 8, miniArt.right + 4, miniArt.bottom + 8), 20, 20, pFill);
-                drawRoundedBitmap(canvas, cover, miniArt, 20);
-                pStroke.setColor(Color.argb(150, 255, 255, 255));
-                pStroke.setStrokeWidth(2f);
-                canvas.drawRoundRect(miniArt, 20, 20, pStroke);
-            }
-        } else {
-            // ---- Style 0: 黑胶唱机氛围画廊 (Blurred Cover Backdrop + Album Sleeve + Spinning Hi-Fi Vinyl + Tonearm) ----
-            if (cover != null) {
-                pBitmap.setAlpha(58);
-                drawRoundedBitmap(canvas, cover, stage, 0);
-                pBitmap.setAlpha(255);
-            }
-            pFill.setShader(new LinearGradient(
-                stage.left, stage.top, stage.right, stage.bottom,
-                Color.argb(135, 10, 14, 24),
-                Color.argb(175, 8, 10, 18),
-                Shader.TileMode.CLAMP
-            ));
-            canvas.drawRect(stage, pFill);
-            pFill.setShader(null);
-
-            drawGlowOrb(canvas, stage.left + 280 + 50 * (float) Math.sin(fluidPhase * 0.8f), stage.centerY() - 50, 310, withAlpha(curAccent, 125));
-            drawGlowOrb(canvas, stage.right - 220 + 45 * (float) Math.cos(fluidPhase * 0.65f), stage.centerY() + 40, 290, withAlpha(curPrimary, 115));
-
-            // 1. Spinning Hi-Fi Black Vinyl Disc emerging on the right side
-            float vCx = 1456f;
-            float vCy = 446f;
-            float vR = 190f;
-
-            pFill.setColor(Color.argb(130, 0, 0, 0));
-            canvas.drawCircle(vCx + 10, vCy + 16, vR + 2, pFill);
-
-            pFill.setShader(new RadialGradient(
-                vCx, vCy, vR,
-                new int[]{Color.rgb(34, 38, 48), Color.rgb(16, 18, 24), Color.rgb(24, 27, 35), Color.rgb(12, 14, 19)},
-                new float[]{0.34f, 0.55f, 0.78f, 1f},
-                Shader.TileMode.CLAMP
-            ));
-            canvas.drawCircle(vCx, vCy, vR, pFill);
-            pFill.setShader(null);
-
-            canvas.save();
-            canvas.rotate(vinylAngle * 0.35f, vCx, vCy);
-            pFill.setShader(new LinearGradient(
-                vCx - vR, vCy - vR, vCx + vR, vCy + vR,
-                new int[]{Color.TRANSPARENT, Color.argb(42, 255, 255, 255), Color.TRANSPARENT, Color.argb(30, 255, 255, 255), Color.TRANSPARENT},
-                new float[]{0f, 0.28f, 0.5f, 0.74f, 1f},
-                Shader.TileMode.CLAMP
-            ));
-            canvas.drawCircle(vCx, vCy, vR - 3, pFill);
-            pFill.setShader(null);
-            canvas.restore();
-
-            pStroke.setStrokeWidth(1.2f);
-            for (int g = 0; g < 13; g++) {
-                float gr = 82f + g * 8.2f;
-                pStroke.setColor(Color.argb(g % 2 == 0 ? 34 : 18, 255, 255, 255));
-                canvas.drawCircle(vCx, vCy, gr, pStroke);
-            }
-            pStroke.setColor(Color.argb(72, 255, 255, 255));
-            pStroke.setStrokeWidth(2f);
-            canvas.drawCircle(vCx, vCy, vR, pStroke);
-
-            float lblR = 72f;
-            canvas.save();
-            canvas.rotate(vinylAngle, vCx, vCy);
-            RectF lblRect = new RectF(vCx - lblR, vCy - lblR, vCx + lblR, vCy + lblR);
-            if (cover != null) {
-                drawRoundedBitmap(canvas, cover, lblRect, lblR);
-            } else {
-                pFill.setColor(curAccent);
-                canvas.drawCircle(vCx, vCy, lblR, pFill);
-            }
-            pStroke.setColor(Color.argb(180, 255, 255, 255));
-            pStroke.setStrokeWidth(2.5f);
-            canvas.drawCircle(vCx, vCy, lblR, pStroke);
-            canvas.restore();
-
-            pFill.setColor(Color.rgb(20, 24, 34));
-            canvas.drawCircle(vCx, vCy, 11f, pFill);
-            pStroke.setColor(Color.argb(160, 220, 232, 255));
-            pStroke.setStrokeWidth(2f);
-            canvas.drawCircle(vCx, vCy, 11f, pStroke);
-
-            // 2. High-Res Album Cover Sleeve resting on the left of the vinyl
-            RectF sleeve = new RectF(896, 254, 1280, 638);
-            pFill.setColor(Color.argb(140, 0, 0, 0));
-            canvas.drawRoundRect(new RectF(sleeve.left + 8, sleeve.top + 18, sleeve.right + 12, sleeve.bottom + 20), 26, 26, pFill);
-            if (cover != null) {
-                drawRoundedBitmap(canvas, cover, sleeve, 26);
-            } else {
-                pFill.setColor(Color.argb(150, 28, 36, 54));
-                canvas.drawRoundRect(sleeve, 26, 26, pFill);
-                setText(84, Typeface.BOLD, Color.argb(120, 255, 255, 255), Paint.Align.CENTER);
-                canvas.drawText("♪", sleeve.centerX(), sleeve.centerY() + 28, tp);
-            }
-            pStroke.setColor(Color.argb(95, 255, 255, 255));
-            pStroke.setStrokeWidth(2f);
-            canvas.drawRoundRect(sleeve, 26, 26, pStroke);
-
-            // 3. Sleek Metallic Tonearm pivoting smoothly onto the vinyl edge
-            float pivotX = 1680f;
-            float pivotY = 236f;
-            canvas.save();
-            canvas.rotate(tonearmDeg, pivotX, pivotY);
-            pStroke.setStrokeCap(Paint.Cap.ROUND);
-            pStroke.setStrokeWidth(7f);
-            pStroke.setColor(Color.argb(90, 0, 0, 0));
-            canvas.drawLine(pivotX + 3, pivotY + 6, pivotX - 24, pivotY + 188, pStroke);
-            pStroke.setColor(Color.argb(235, 222, 232, 248));
-            canvas.drawLine(pivotX, pivotY, pivotX - 26, pivotY + 182, pStroke);
-            pFill.setColor(Color.rgb(240, 246, 255));
-            canvas.drawRoundRect(pivotX - 38, pivotY + 174, pivotX - 16, pivotY + 210, 6, 6, pFill);
-            pStroke.setStrokeCap(Paint.Cap.BUTT);
-            canvas.restore();
-            pFill.setColor(Color.argb(215, 34, 42, 60));
-            canvas.drawCircle(pivotX, pivotY, 22f, pFill);
-            pStroke.setColor(Color.argb(180, 210, 224, 248));
-            pStroke.setStrokeWidth(3f);
-            canvas.drawCircle(pivotX, pivotY, 22f, pStroke);
-            pFill.setColor(Color.WHITE);
-            canvas.drawCircle(pivotX, pivotY, 7f, pFill);
-        }
-
-        // Top-left Artist Portrait + Song Visual Tag Pill
-        String artistName = (vis != null && !vis.artistName.isEmpty()) ? vis.artistName : (cur == null ? "" : cur.artist);
-        String albumTag = (vis != null && !vis.albumName.isEmpty()) ? ("《" + vis.albumName + "》")
-            : (cur != null && !cur.album.isEmpty() ? ("《" + cur.album + "》") : "");
-        String yearTag = (vis != null && vis.releaseDate.length() >= 4) ? vis.releaseDate.substring(0, 4) : "";
-        String subBadge = albumTag + (yearTag.isEmpty() ? "" : (albumTag.isEmpty() ? yearTag : (" · " + yearTag)));
-
-        float pillH = 66f;
-        float pillX = stage.left + 26f;
-        float pillY = stage.top + 22f;
-        float pillW = Math.min(520f, Math.max(240f, 110f + Math.max(artistName.length(), subBadge.length()) * 18f));
-        RectF badgeRect = new RectF(pillX, pillY, pillX + pillW, pillY + pillH);
-        pFill.setColor(Color.argb(145, 14, 18, 30));
-        canvas.drawRoundRect(badgeRect, 33, 33, pFill);
-        pStroke.setColor(Color.argb(65, 255, 255, 255));
-        pStroke.setStrokeWidth(1.5f);
-        canvas.drawRoundRect(badgeRect, 33, 33, pStroke);
-
-        RectF avRect = new RectF(pillX + 7, pillY + 7, pillX + 59, pillY + 59);
-        Bitmap avBmp = artistPhoto != null ? artistPhoto : cover;
-        if (avBmp != null) {
-            drawRoundedBitmap(canvas, avBmp, avRect, 26);
-        } else {
-            pFill.setColor(withAlpha(curAccent, 200));
-            canvas.drawCircle(avRect.centerX(), avRect.centerY(), 26, pFill);
-        }
-        pStroke.setColor(Color.argb(200, 255, 255, 255));
-        pStroke.setStrokeWidth(2f);
-        canvas.drawCircle(avRect.centerX(), avRect.centerY(), 26, pStroke);
-
-        setText(18, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
-        canvas.drawText(ellipsize(artistName, pillW - 86), pillX + 72, pillY + 30, tp);
-        setText(14, Typeface.NORMAL, Color.argb(200, 212, 226, 248), Paint.Align.LEFT);
-        canvas.drawText(ellipsize(subBadge.isEmpty() ? "沉浸氛围视觉" : subBadge, pillW - 86), pillX + 72, pillY + 52, tp);
-
-        // Animated 38-bar Music Rhythm Spectrum Visualizer along bottom of stage
-        int bars = 38;
-        float specLeft = stage.left + 54f;
-        float specW = stage.width() - 108f;
-        float barStep = specW / bars;
-        float barW = Math.max(6f, barStep * 0.44f);
-        float baseLineY = stage.bottom - 26f;
-        for (int i = 0; i < bars; i++) {
-            float norm = (i / (float) (bars - 1)) * 2f - 1f;
-            float envelope = 1f - 0.55f * norm * norm;
-            float wave = playing
-                ? (0.28f + 0.72f * Math.abs((float) Math.sin(fluidPhase * 5.2f + i * 0.48f)
-                    * (float) Math.cos(fluidPhase * 2.9f - i * 0.27f)))
-                : 0.14f;
-            float bh = Math.max(6f, 58f * envelope * wave);
-            float bx = specLeft + i * barStep + (barStep - barW) / 2f;
-            pFill.setColor(withAlpha(ArtworkPalette.lerpColor(curAccent, Color.WHITE, 0.38f + 0.45f * wave), playing ? 215 : 95));
-            canvas.drawRoundRect(bx, baseLineY - bh, bx + barW, baseLineY, barW / 2f, barW / 2f, pFill);
-        }
-
-        if (panelAlpha < 0.985f) {
-            pFill.setShader(null);
-            pFill.setColor(MotionKit.scaleAlpha(curDeep, 1f - panelAlpha));
-            canvas.drawRect(stage, pFill);
-        }
-
-        canvas.restore();
-
-        pStroke.setColor(MotionKit.scaleAlpha(rightFocused ? Color.WHITE : Color.argb(68, 255, 255, 255), panelAlpha));
-        pStroke.setStrokeWidth(rightFocused ? 3.2f : 1.6f);
-        canvas.drawRoundRect(stage, 32, 32, pStroke);
-
-        // Silky Rolling & Karaoke-Sweep Atmospheric Lyrics below the Showcase Card!
-        float centerStageX = stage.centerX();
-        List<Models.LyricLine> lines = currentLyrics.lines;
-        if (!lines.isEmpty()) {
-            drawFluidRollingLyrics(
-                canvas, cur, lines, posMs,
-                centerStageX, stage.left, stage.right,
-                816f, 936f, 864f, 42f, 960f,
-                31f, 20f, Paint.Align.CENTER, panelAlpha, true
-            );
-        } else {
-            setText(24, Typeface.BOLD, Color.argb(Math.round(200f * panelAlpha), 235, 242, 255), Paint.Align.CENTER);
-            canvas.drawText(cur == null ? "" : ellipsize(cur.name + "  ·  " + cur.artist, 940), centerStageX, 872, tp);
-        }
-
-        setText(15, Typeface.NORMAL, Color.argb(Math.round(150f * panelAlpha), 200, 216, 244), Paint.Align.CENTER);
-        String styleLabel = atmosphereStyle == 0 ? "黑胶唱机氛围" : "大画幅写真氛围";
-        canvas.drawText("当前：" + styleLabel + "  ·  按 ↑ 进入后按 OK 切换视觉风格  ·  → 切换右侧视图", centerStageX, 964, tp);
     }
 
     private void drawCommentsColumn(Canvas canvas, float panelAlpha) {
@@ -6194,15 +5945,15 @@ final class CodaTvView extends View {
         }
 
         if (focusZone == FocusZone.NOW_PLAYING_RIGHT) {
-            int maxSize = npRightPanel == 0 ? currentLyrics.lines.size()
-                : (npRightPanel == 1 ? 1
-                : (npRightPanel == 2 ? currentComments.size() : currentQueue.size()));
+            List<Models.LyricLine> activeLines = activeLyrics().lines;
+            int maxSize = npRightPanel == 0 ? activeLines.size()
+                : (npRightPanel == 1 ? currentComments.size() : currentQueue.size());
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
                 focusZone = FocusZone.NOW_PLAYING_CONTROLS;
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                npRightPanel = (npRightPanel + 1) % 4;
+                npRightPanel = (npRightPanel + 1) % 3;
                 resetRightPanelFocus();
                 return true;
             }
@@ -6223,17 +5974,14 @@ final class CodaTvView extends View {
                 return true;
             }
             if (isConfirm(keyCode)) {
-                if (npRightPanel == 1) {
-                    atmosphereStyle = (atmosphereStyle + 1) % 2;
-                    showToast(atmosphereStyle == 0 ? "氛围视觉：黑胶唱机画廊" : "氛围视觉：大画幅写真画廊");
-                    return true;
-                }
                 if (maxSize > 0) {
                     int idx = clampInt(npRightFocusIdx, 0, maxSize - 1);
                     if (npRightPanel == 0) {
-                        host.onSeekTo(currentLyrics.lines.get(idx).timeMs);
+                        Models.ResolvedStream curSt = audio.currentStream();
+                        long offset = (curSt != null && curSt.isTrial) ? curSt.trialStartMs : 0L;
+                        host.onSeekTo(Math.max(0L, activeLines.get(idx).timeMs - offset));
                         showToast("已跳转到该句歌词");
-                    } else if (npRightPanel == 3) {
+                    } else if (npRightPanel == 2) {
                         host.onPlayTrack(currentQueue, idx);
                     }
                 }
@@ -6292,7 +6040,7 @@ final class CodaTvView extends View {
                 case 3: host.onNextTrack(); break;
                 case 4: host.onToggleLikeCurrent(); break;
                 case 5:
-                    npRightPanel = (npRightPanel + 1) % 4;
+                    npRightPanel = (npRightPanel + 1) % 3;
                     resetRightPanelFocus();
                     break;
                 case 6: host.onRequestSourcePicker(); break;
@@ -6308,10 +6056,9 @@ final class CodaTvView extends View {
         long now = SystemClock.uptimeMillis();
         npRightSwitchMs = now;
         if (npRightPanel == 0) {
-            npRightFocusIdx = Math.max(0, LyricEngine.findActiveIndex(currentLyrics.lines, audio.position()));
+            long lPos = lyricPositionMs(audio.position(), audio.currentStream());
+            npRightFocusIdx = Math.max(0, LyricEngine.findActiveIndex(activeLyrics().lines, lPos));
         } else if (npRightPanel == 1) {
-            npRightFocusIdx = 0;
-        } else if (npRightPanel == 2) {
             npRightFocusIdx = 0;
             commentsScroll = 0;
             npCommentsMotion.triggerCascade(now, 0);
@@ -6324,10 +6071,10 @@ final class CodaTvView extends View {
     }
 
     private void syncRightScroll() {
-        if (npRightPanel == 2) {
+        if (npRightPanel == 1) {
             if (npRightFocusIdx < commentsScroll) commentsScroll = npRightFocusIdx;
             if (npRightFocusIdx >= commentsScroll + 5) commentsScroll = npRightFocusIdx - 4;
-        } else if (npRightPanel == 3) {
+        } else if (npRightPanel == 2) {
             if (npRightFocusIdx < queueScroll) queueScroll = npRightFocusIdx;
             if (npRightFocusIdx >= queueScroll + 10) queueScroll = npRightFocusIdx - 9;
         }
@@ -7271,9 +7018,9 @@ final class CodaTvView extends View {
             return true;
         }
         if (nowPlayingFullscreen) {
-            if (ly >= 76 && ly <= 130 && lx >= 812 && lx <= 1320) {
+            if (ly >= 76 && ly <= 130 && lx >= 812 && lx <= 1184) {
                 int idx = (int) ((lx - 812f) / 124f);
-                if (idx >= 0 && idx < 4) {
+                if (idx >= 0 && idx < 3) {
                     npRightPanel = idx;
                     resetRightPanelFocus();
                 }
@@ -7284,7 +7031,7 @@ final class CodaTvView extends View {
                 else if (lx < 540) host.onNextTrack();
                 else host.onToggleLikeCurrent();
             } else if (ly >= 910 && ly <= 984 && lx >= 112 && lx <= 298) {
-                npRightPanel = (npRightPanel + 1) % 4;
+                npRightPanel = (npRightPanel + 1) % 3;
                 resetRightPanelFocus();
             } else if (ly >= 910 && ly <= 984 && lx >= 313 && lx <= 499) {
                 host.onRequestSourcePicker();
@@ -7482,8 +7229,8 @@ final class CodaTvView extends View {
         if (modal == ModalType.QUEUE_DRAWER) return "qd:" + queueDrawerIdx;
         if (nowPlayingFullscreen) {
             if (focusZone == FocusZone.NOW_PLAYING_CONTROLS) return "npc:" + npControlFocus;
-            if (npRightPanel == 3) return "npq:" + npRightFocusIdx;
-            if (npRightPanel == 2) return "cm:" + npRightFocusIdx;
+            if (npRightPanel == 2) return "npq:" + npRightFocusIdx;
+            if (npRightPanel == 1) return "cm:" + npRightFocusIdx;
             return "np_tab";
         }
         if (focusZone == FocusZone.SIDEBAR) return "sb:" + sidebarFocus;
