@@ -159,6 +159,7 @@ final class CodaTvView extends View {
     private final Path rippleClipPath = new Path();
     private final Path orbitLensPath = new Path();
     private final float[] tmpMotion3 = new float[3];
+    private final float[] tmpHsv = new float[3];
     private final LinearGradient browseBgShader = new LinearGradient(
         0, 0, W, H,
         Color.rgb(10, 13, 21),
@@ -1158,7 +1159,7 @@ final class CodaTvView extends View {
         curDeep = ArtworkPalette.lerpColor(curDeep, targetPalette.deepBg, lerpK);
 
         boolean playing = audio.isPlaying();
-        fluidPhase += dt * (playing ? 0.52f : 0.14f);
+        fluidPhase += dt * (playing ? 0.68f : 0.18f);
         if (ambientLockActive || lockScreenSpring.value > 0.01f) {
             ambientOrbitPhase += dt;
         }
@@ -1662,24 +1663,107 @@ final class CodaTvView extends View {
             return;
         }
 
-        // Solid velvet artwork deep base (bit-for-bit seamless with Phase A transition curtain!)
-        pFill.setColor(curDeep);
-        canvas.drawRect(0, 0, W, H, pFill);
-
+        // 1. Slowly breathing diagonal velvet base (bit-for-bit seamless with curDeep at orbT = 0!)
         float orbT = MotionKit.clamp01(orbIntensity);
-        if (orbT <= 0.01f) return;
+        if (orbT <= 0.01f) {
+            pFill.setColor(curDeep);
+            canvas.drawRect(0, 0, W, H, pFill);
+            return;
+        }
+        int baseMid = ArtworkPalette.lerpColor(curDeep, curSecondary, 0.44f * orbT);
+        int baseEnd = ArtworkPalette.lerpColor(curDeep, curPrimary, 0.24f * orbT);
+        float sway = 220f * (float) Math.sin(fluidPhase * 0.28f);
+        pFill.setAlpha(255);
+        pFill.setShader(new LinearGradient(
+            -sway, 0f, W + sway, H,
+            new int[]{curDeep, baseMid, baseEnd},
+            new float[]{0f, 0.54f, 1f},
+            Shader.TileMode.CLAMP
+        ));
+        canvas.drawRect(0, 0, W, H, pFill);
+        pFill.setShader(null);
 
-        // 2 balanced ambient palette orbs (~65% lower GPU fill-rate than v2.0.2's 3 giant orbs + scrim!)
-        float breath = audio.isPlaying() ? (1f + 0.05f * (float) Math.sin(fluidPhase * 2.9f)) : 1f;
+        // Compute iridescent analogous harmony color (+52° hue shift from curAccent, zero allocation)
+        Color.colorToHSV(curAccent, tmpHsv);
+        tmpHsv[0] = (tmpHsv[0] + 52f) % 360f;
+        tmpHsv[1] = Math.min(0.88f, Math.max(0.42f, tmpHsv[1]));
+        tmpHsv[2] = Math.min(0.86f, Math.max(0.52f, tmpHsv[2]));
+        int harmonyColor = Color.HSVToColor(tmpHsv);
+
+        // 2. Three sculpted rotating elliptical Aurora Silk Ribbons ("流动极光丝带")
+        float breath = audio.isPlaying() ? (1f + 0.065f * (float) Math.sin(fluidPhase * 2.6f)) : 1f;
         float swell = 0.78f + 0.22f * orbT;
 
-        float x1 = W * (0.28f + 0.11f * (float) Math.sin(fluidPhase * 0.62f));
-        float y1 = H * (0.34f + 0.11f * (float) Math.cos(fluidPhase * 0.46f));
-        drawGlowOrb(canvas, x1, y1, 640f * breath * swell, withAlpha(curPrimary, Math.round(154f * orbT)));
+        float x1 = W * (0.26f + 0.15f * (float) Math.sin(fluidPhase * 0.54f));
+        float y1 = H * (0.30f + 0.13f * (float) Math.cos(fluidPhase * 0.42f));
+        float deg1 = 20f + 18f * (float) Math.sin(fluidPhase * 0.34f);
+        drawAuroraRibbon(canvas, x1, y1, 520f * breath * swell, 1.65f, 0.78f, deg1,
+            withAlpha(curPrimary, Math.round(178f * orbT)));
 
-        float x2 = W * (0.76f + 0.10f * (float) Math.cos(fluidPhase * 0.52f + 1.4f));
-        float y2 = H * (0.54f + 0.13f * (float) Math.sin(fluidPhase * 0.58f + 0.8f));
-        drawGlowOrb(canvas, x2, y2, 600f * breath * swell, withAlpha(curAccent, Math.round(126f * orbT)));
+        float x2 = W * (0.74f + 0.14f * (float) Math.cos(fluidPhase * 0.46f + 1.3f));
+        float y2 = H * (0.48f + 0.15f * (float) Math.sin(fluidPhase * 0.52f + 0.7f));
+        float deg2 = -24f + 20f * (float) Math.cos(fluidPhase * 0.30f);
+        drawAuroraRibbon(canvas, x2, y2, 480f * breath * swell, 1.58f, 0.72f, deg2,
+            withAlpha(curAccent, Math.round(150f * orbT)));
+
+        float x3 = W * (0.48f + 0.20f * (float) Math.sin(fluidPhase * 0.38f + 2.4f));
+        float y3 = H * (0.76f + 0.11f * (float) Math.cos(fluidPhase * 0.48f + 1.8f));
+        float deg3 = 12f - 22f * (float) Math.sin(fluidPhase * 0.26f);
+        drawAuroraRibbon(canvas, x3, y3, 450f * breath * swell, 1.80f, 0.62f, deg3,
+            withAlpha(harmonyColor, Math.round(118f * orbT)));
+
+        // 3. Dual Silky Sweeping Diagonal Light Beams ("流光掠影", lightweight narrow tilted bands!)
+        drawSweepingLightBeam(canvas, fluidPhase * 0.11f, 440f, -28f,
+            withAlpha(curAccent, Math.round(48f * orbT)),
+            withAlpha(Color.WHITE, Math.round(28f * orbT)),
+            withAlpha(harmonyColor, Math.round(36f * orbT)));
+        drawSweepingLightBeam(canvas, fluidPhase * 0.075f + 0.48f, 360f, -24f,
+            withAlpha(harmonyColor, Math.round(36f * orbT)),
+            withAlpha(curAccent, Math.round(34f * orbT)),
+            withAlpha(curPrimary, Math.round(30f * orbT)));
+    }
+
+    private void drawAuroraRibbon(
+        Canvas canvas, float cx, float cy, float radius,
+        float scaleX, float scaleY, float angleDeg, int color
+    ) {
+        if (Color.alpha(color) <= 2) return;
+        canvas.save();
+        canvas.translate(cx, cy);
+        canvas.rotate(angleDeg);
+        canvas.scale(scaleX, scaleY);
+        pFill.setAlpha(255);
+        pFill.setShader(new RadialGradient(
+            0f, 0f, radius,
+            new int[]{color, withAlpha(color, Color.alpha(color) * 2 / 5), Color.TRANSPARENT},
+            new float[]{0f, 0.46f, 1f},
+            Shader.TileMode.CLAMP
+        ));
+        canvas.drawCircle(0f, 0f, radius, pFill);
+        pFill.setShader(null);
+        canvas.restore();
+    }
+
+    private void drawSweepingLightBeam(
+        Canvas canvas, float cyclePos, float beamWidth, float angleDeg,
+        int edgeColor1, int coreColor, int edgeColor2
+    ) {
+        float frac = cyclePos - (float) Math.floor(cyclePos); // 0..1 smooth periodic sweep
+        float sweepX = -560f + frac * (W + 1120f);
+        float halfW = beamWidth * 0.5f;
+        canvas.save();
+        canvas.translate(sweepX, H * 0.5f);
+        canvas.rotate(angleDeg);
+        pFill.setAlpha(255);
+        pFill.setShader(new LinearGradient(
+            -halfW, 0f, halfW, 0f,
+            new int[]{Color.TRANSPARENT, edgeColor1, coreColor, edgeColor2, Color.TRANSPARENT},
+            new float[]{0f, 0.28f, 0.50f, 0.72f, 1f},
+            Shader.TileMode.CLAMP
+        ));
+        canvas.drawRect(-halfW, -H * 0.95f, halfW, H * 0.95f, pFill);
+        pFill.setShader(null);
+        canvas.restore();
     }
 
     private void drawGlowOrb(Canvas canvas, float cx, float cy, float radius, int color) {

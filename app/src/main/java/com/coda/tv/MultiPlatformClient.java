@@ -1551,12 +1551,96 @@ final class MultiPlatformClient {
         });
     }
 
+    /**
+     * Extracts top favorite artist seeds weighted by user's liked songs (3x) and recent listening
+     * history (2x), so NetEase & QQ recommendations genuinely reflect the user's personal taste!
+     */
+    private List<String> extractTasteSeedArtists(java.util.Random rand) {
+        Map<String, Integer> scores = new LinkedHashMap<>();
+        for (Models.Track t : getLikedTracks()) {
+            String a = primaryArtistOf(t == null ? "" : t.artist);
+            if (isValidArtistSeed(a)) {
+                Integer cur = scores.get(a);
+                scores.put(a, (cur == null ? 0 : cur) + 3);
+            }
+        }
+        List<Models.Track> recent = getRecentTracks();
+        for (int i = 0; i < Math.min(30, recent.size()); i++) {
+            Models.Track t = recent.get(i);
+            String a = primaryArtistOf(t == null ? "" : t.artist);
+            if (isValidArtistSeed(a)) {
+                Integer cur = scores.get(a);
+                scores.put(a, (cur == null ? 0 : cur) + 2);
+            }
+        }
+        List<Map.Entry<String, Integer>> ranked = new ArrayList<>(scores.entrySet());
+        Collections.sort(ranked, (a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        List<String> top = new ArrayList<>();
+        for (int i = 0; i < Math.min(10, ranked.size()); i++) {
+            top.add(ranked.get(i).getKey());
+        }
+        Collections.shuffle(top, rand);
+        return top;
+    }
+
+    private static boolean isValidArtistSeed(String a) {
+        if (a == null) return false;
+        String s = a.trim();
+        return s.length() >= 2 && !s.contains("未知") && !s.equalsIgnoreCase("various artists");
+    }
+
     private List<Models.Playlist> fetchPersonalizedPlaylistsSync() throws Exception {
         java.util.Random rand = new java.util.Random(System.currentTimeMillis() ^ 0x5DEECE66DL);
+        List<Models.Playlist> personalized = new ArrayList<>();
         List<Models.Playlist> pool = new ArrayList<>();
         Set<String> seen = new HashSet<>();
 
-        // 1. Fetch broader NetEase personalized pool (40 items) so every launch/refresh rotates fresh playlists!
+        // 1. Logged-in official NetEase Daily Personalized Playlists (/v1/discovery/recommend/resource)
+        if (neteaseCookie().contains("MUSIC_U=")) {
+            try {
+                JSONObject daily = postNetease(NETEASE_API + "/v1/discovery/recommend/resource", mapOf(
+                    "timestamp", String.valueOf(System.currentTimeMillis())
+                ), true).json;
+                for (Models.Playlist p : parseNeteasePlaylists(daily.optJSONArray("recommend"), "recommended")) {
+                    if (seen.add(p.id)) {
+                        personalized.add(new Models.Playlist(
+                            p.id, p.platform, p.name, "网易云每日个性推荐", p.coverUrl, p.trackCount, p.playCount, "recommended", null
+                        ));
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        // 2. Taste-seeded NetEase playlists derived from user's liked songs & listening history!
+        List<String> seeds = extractTasteSeedArtists(rand);
+        for (int s = 0; s < Math.min(2, seeds.size()); s++) {
+            String artist = seeds.get(s);
+            try {
+                JSONObject sr = postNetease(NETEASE_API + "/cloudsearch/pc", mapOf(
+                    "s", artist,
+                    "type", "1000",
+                    "limit", "8",
+                    "offset", String.valueOf(rand.nextInt(3) * 4)
+                ), false).json;
+                JSONObject resObj = sr.optJSONObject("result");
+                JSONArray pls = resObj == null ? null : resObj.optJSONArray("playlists");
+                List<Models.Playlist> parsed = parseNeteasePlaylists(pls, "recommended");
+                Collections.shuffle(parsed, rand);
+                int added = 0;
+                for (Models.Playlist p : parsed) {
+                    if (seen.add(p.id)) {
+                        personalized.add(new Models.Playlist(
+                            p.id, p.platform, p.name, "因你喜欢「" + artist + "」推荐", p.coverUrl, p.trackCount, p.playCount, "recommended", null
+                        ));
+                        if (++added >= 3) break;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        // 3. Cookie-personalized NetEase pool (40 items) + rotated discovery complement
         try {
             JSONObject res = postNetease(NETEASE_API + "/personalized/playlist", mapOf(
                 "limit", "40",
@@ -1567,8 +1651,6 @@ final class MultiPlatformClient {
             }
         } catch (Exception ignored) {
         }
-
-        // 2. Mix in a dynamically rotated page of curated hot NetEase playlists (fresh every refresh!)
         try {
             String[] cats = {"全部", "华语", "流行", "轻音乐", "民谣", "欧美", "夜晚", "电子"};
             String cat = cats[rand.nextInt(cats.length)];
@@ -1582,27 +1664,93 @@ final class MultiPlatformClient {
         } catch (Exception ignored) {
         }
 
+        Collections.shuffle(personalized, rand);
         Collections.shuffle(pool, rand);
-        return pool.size() > 16 ? new ArrayList<>(pool.subList(0, 16)) : pool;
+        List<Models.Playlist> merged = new ArrayList<>(personalized);
+        merged.addAll(pool);
+        return merged.size() > 16 ? new ArrayList<>(merged.subList(0, 16)) : merged;
     }
 
     private List<Models.Playlist> fetchQqRecommendedPlaylistsSync() {
         java.util.Random rand = new java.util.Random(System.currentTimeMillis() ^ 0x9E3779B97F4A7C15L);
-        List<Models.Playlist> out = new ArrayList<>();
+        List<Models.Playlist> tasteOut = new ArrayList<>();
+        List<Models.Playlist> discoverOut = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+
+        // 1. Taste-seeded QQ Music playlists based on user's liked songs & recent listening history!
+        List<String> seeds = extractTasteSeedArtists(rand);
+        for (int s = 0; s < Math.min(2, seeds.size()); s++) {
+            String artist = seeds.get(s);
+            searchQqPlaylistsInto(artist, 8, "因你喜欢「" + artist + "」推荐", tasteOut, seen, rand);
+        }
+
+        // 2. Complement with rotated curated QQ Music playlists so Home is always fresh & rich!
         int[] catIds = {10000000, 165, 167, 6, 71, 3056, 146, 148};
         int chosenCat = catIds[rand.nextInt(catIds.length)];
-        int sortId = rand.nextBoolean() ? 5 : 2; // Alternate hottest (5) & newest (2)
+        int sortId = rand.nextBoolean() ? 5 : 2;
         int sin = rand.nextInt(7) * 15;
-        int ein = sin + 19;
-
-        fetchQqTagPageInto(chosenCat, sortId, sin, ein, out, seen);
-        if (out.size() < 12) {
+        fetchQqTagPageInto(chosenCat, sortId, sin, sin + 19, discoverOut, seen);
+        if (discoverOut.size() < 10) {
             int fallbackSin = rand.nextInt(8) * 15;
-            fetchQqTagPageInto(10000000, 5, fallbackSin, fallbackSin + 19, out, seen);
+            fetchQqTagPageInto(10000000, 5, fallbackSin, fallbackSin + 19, discoverOut, seen);
         }
-        Collections.shuffle(out, rand);
-        return out.size() > 16 ? new ArrayList<>(out.subList(0, 16)) : out;
+
+        Collections.shuffle(tasteOut, rand);
+        Collections.shuffle(discoverOut, rand);
+        List<Models.Playlist> merged = new ArrayList<>(tasteOut);
+        merged.addAll(discoverOut);
+        return merged.size() > 16 ? new ArrayList<>(merged.subList(0, 16)) : merged;
+    }
+
+    private void searchQqPlaylistsInto(
+        String query, int limit, String tagSub,
+        List<Models.Playlist> out, Set<String> seen, java.util.Random rand
+    ) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("comm", new JSONObject().put("ct", "19").put("cv", "1859").put("uin", isQqLoggedIn() ? getQqUin() : "0"));
+            JSONObject param = new JSONObject()
+                .put("grp", 1)
+                .put("num_per_page", limit)
+                .put("page_num", 1 + rand.nextInt(2))
+                .put("query", query)
+                .put("search_type", 3);
+            payload.put("req", new JSONObject()
+                .put("module", "music.search.SearchCgiService")
+                .put("method", "DoSearchForQQMusicDesktop")
+                .put("param", param));
+
+            Map<String, String> headers = mapOf("Referer", "https://y.qq.com/");
+            if (isQqLoggedIn()) headers.put("Cookie", qqCookieHeader());
+            JSONObject res = postJson(QQ_MUSICU, payload.toString(), headers);
+            JSONObject req = res.optJSONObject("req");
+            JSONObject data = req == null ? null : req.optJSONObject("data");
+            JSONObject body = data == null ? null : data.optJSONObject("body");
+            JSONObject songlist = body == null ? null : body.optJSONObject("songlist");
+            JSONArray list = songlist == null ? null : songlist.optJSONArray("list");
+            if (list == null) return;
+            List<Models.Playlist> batch = new ArrayList<>();
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                String id = optCleanString(item, "dissid");
+                if (id.isEmpty() || !seen.add(id)) continue;
+                String name = htmlDecode(optCleanString(item, "dissname"));
+                String cover = optCleanString(item, "imgurl");
+                long listen = item.optLong("listennum", 0L);
+                int cnt = item.optInt("song_count", 0);
+                batch.add(new Models.Playlist(
+                    id, Models.Platform.QQ,
+                    name.isEmpty() ? (query + "精选歌单") : name,
+                    tagSub, cover, cnt, listen, "recommended", null
+                ));
+            }
+            Collections.shuffle(batch, rand);
+            for (int i = 0; i < Math.min(4, batch.size()); i++) {
+                out.add(batch.get(i));
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void fetchQqTagPageInto(int categoryId, int sortId, int sin, int ein, List<Models.Playlist> out, Set<String> seen) {
