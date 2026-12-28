@@ -64,6 +64,7 @@ final class CodaTvView extends View {
         void onRefreshHomeDiscovery();
         void onPickLocalAudio();
         void onCycleStartupPage();
+        void onToggleBootAutoStart();
         void onCycleSourceMode();
         void onCycleQuality();
         void onToggleAmll();
@@ -204,7 +205,7 @@ final class CodaTvView extends View {
 
     // Smooth Long-Press Fast-Forward / Rewind Engine (Now Playing & Seekbar Hold)
     private static final long SINGLE_SEEK_STEP_MS = 3_000L;       // Gentler 3s fine tap step (was 8s!)
-    private static final float HOLD_SEEK_MS_PER_SEC = 11_000f;    // Calm, controllable 11s/sec continuous glide!
+    private static final float HOLD_SEEK_MS_PER_SEC = 30_000f;    // Fast, responsive 30s/sec continuous glide!
     private static final long LONG_PRESS_THRESHOLD_MS = 300L;
     private int holdKeyCode = 0;
     private boolean holdDeferTapOnUp = false;
@@ -396,6 +397,7 @@ final class CodaTvView extends View {
     private List<Models.Playlist> qishuiHomePlaylists = new ArrayList<>();
     private List<Models.Playlist> toplists = new ArrayList<>();
     private List<Models.Track> homeNewSongs = new ArrayList<>();
+    private boolean homeDiscoverySettled = false;
     private List<Models.Playlist> explorePlaylists = new ArrayList<>();
     private List<Models.Track> searchResults = new ArrayList<>();
     private List<Models.Playlist> userPlaylists = new ArrayList<>();
@@ -664,7 +666,9 @@ final class CodaTvView extends View {
         qqHomePlaylists = new ArrayList<>(data.qqRecommendedPlaylists);
         qishuiHomePlaylists = new ArrayList<>(data.qishuiRecommendedPlaylists);
         toplists = new ArrayList<>(data.toplists);
-        homeNewSongs = new ArrayList<>(data.newSongs);
+        if (!data.newSongs.isEmpty() || homeNewSongs.isEmpty()) {
+            homeNewSongs = new ArrayList<>(data.newSongs);
+        }
         if (exploreCatIdx == 0) explorePlaylists = new ArrayList<>(toplists);
         String nextHead = (!homePlaylists.isEmpty() ? homePlaylists.get(0).id : "")
             + "|" + (!qqHomePlaylists.isEmpty() ? qqHomePlaylists.get(0).id : "")
@@ -676,6 +680,11 @@ final class CodaTvView extends View {
             homePlScrollMotion.triggerCascade(now, 0);
             if (wasEmpty && splashDone) pageEnterMs = now;
         }
+        invalidate();
+    }
+
+    void setHomeDiscoverySettled(boolean settled) {
+        homeDiscoverySettled = settled;
         invalidate();
     }
 
@@ -2509,7 +2518,7 @@ final class CodaTvView extends View {
         int songCount = Math.min(9, homeNewSongs.size());
         if (songCount == 0) {
             setText(18, Typeface.NORMAL, Color.argb(140, 200, 212, 232), Paint.Align.LEFT);
-            canvas.drawText("正在加载推荐单曲...", 344, 730, tp);
+            canvas.drawText(homeDiscoverySettled ? "暂无推荐单曲 · 可点击上方「换一批」重试" : "正在加载推荐单曲...", 344, 730, tp);
         } else {
             int focusedSong = -1;
             for (int pass = 0; pass < 2; pass++) {
@@ -3746,6 +3755,7 @@ final class CodaTvView extends View {
         String[][] rows = {
             {"检查软件更新", updateVal, "内置多线路国内加速下载，原地覆盖升级保留全部账号与歌单"},
             {"启动默认界面", client.getStartupPage().label, "可切换：默认主界面 / 默认歌曲详情页 / 记住上次界面"},
+            {"开机自启动", client.isBootAutoStartEnabled() ? "已开启" : "已关闭", "投影仪/电视开机后自动打开听屿并恢复上次播放（部分系统需在系统设置允许自启）"},
             {"播放页底部粒子", client.getParticleSummaryText(), "实时物理渲染星尘粒子（仅播放页显示）：可调密度 / 底雾亮度 / 飘升速度"},
             {"OLED 锁屏氛围设置", client.getAutoLockLabel(), "点击配置自动待机开关 / 无操作时长 / 防烧屏缓移 · 按 → 亦可直接预览"},
             {"音源优选模式", client.getSourceMode().label, "遇到 VIP/灰歌时严格按原唱匹配 B站高音质 / 酷我全曲"},
@@ -7140,7 +7150,7 @@ final class CodaTvView extends View {
             moveFocusToSidebar();
             return true;
         }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && settingsIdx == 3) {
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && settingsIdx == 4) {
             setAmbientLockActive(true);
             return true;
         }
@@ -7149,7 +7159,7 @@ final class CodaTvView extends View {
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            if (settingsIdx < 9) settingsIdx++;
+            if (settingsIdx < 10) settingsIdx++;
             else focusZone = FocusZone.MINI_BAR;
             return true;
         }
@@ -7157,14 +7167,15 @@ final class CodaTvView extends View {
             switch (settingsIdx) {
                 case 0: host.onCheckForUpdates(true); break;
                 case 1: host.onCycleStartupPage(); break;
-                case 2: openParticleSettingsModal(); break;
-                case 3: openLockSettingsModal(); break;
-                case 4: host.onCycleSourceMode(); break;
-                case 5: host.onCycleQuality(); break;
-                case 6: host.onToggleAmll(); break;
-                case 7: host.onRequestCustomSourceInput(); break;
-                case 8: host.onPickLocalAudio(); break;
-                case 9: host.onRequestLoginChannel(activeLoginChannel); break;
+                case 2: host.onToggleBootAutoStart(); break;
+                case 3: openParticleSettingsModal(); break;
+                case 4: openLockSettingsModal(); break;
+                case 5: host.onCycleSourceMode(); break;
+                case 6: host.onCycleQuality(); break;
+                case 7: host.onToggleAmll(); break;
+                case 8: host.onRequestCustomSourceInput(); break;
+                case 9: host.onPickLocalAudio(); break;
+                case 10: host.onRequestLoginChannel(activeLoginChannel); break;
             }
             return true;
         }

@@ -92,9 +92,11 @@ final class MultiPlatformClient {
     private static final String KEY_LOCK_BURN_IN_ORBIT = "lock_burn_in_orbit";
     private static final String KEY_QISHUI_FEED_MODE = "qishui_feed_mode_v1";
     private static final String KEY_ACCOUNT_TASTE_ARTISTS = "account_taste_artists_v1";
+    private static final String KEY_ACCOUNT_LIKED_TRACKS = "account_liked_tracks_v1";
     private static final String KUGOU_WEB_SALT = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
     private static final String KEY_SOURCE_MODE = "source_mode";
     private static final String KEY_STARTUP_PAGE = "startup_page";
+    private static final String KEY_BOOT_AUTO_START = "boot_auto_start";
     private static final String KEY_QUALITY = "quality_tier";
     private static final String KEY_AMLL_ENABLED = "amll_enabled";
     private static final String KEY_CUSTOM_SOURCE_URL = "custom_source_url";
@@ -286,6 +288,19 @@ final class MultiPlatformClient {
         prefs.edit().putString(KEY_STARTUP_PAGE, page.id).apply();
     }
 
+    static boolean isBootAutoStartEnabled(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BOOT_AUTO_START, false);
+    }
+
+    boolean isBootAutoStartEnabled() {
+        return prefs.getBoolean(KEY_BOOT_AUTO_START, false);
+    }
+
+    void setBootAutoStartEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_BOOT_AUTO_START, enabled).apply();
+    }
+
     Models.QualityTier getPreferredQuality() {
         return Models.QualityTier.fromId(prefs.getString(KEY_QUALITY, Models.QualityTier.HIGH.id));
     }
@@ -382,7 +397,30 @@ final class MultiPlatformClient {
         for (int i = 0; i < Math.min(18, sorted.size()); i++) {
             arr.put(sorted.get(i).getKey());
         }
-        prefs.edit().putString(KEY_ACCOUNT_TASTE_ARTISTS, arr.toString()).apply();
+        JSONArray trackArr = new JSONArray();
+        for (int i = 0; i < Math.min(40, tracks.size()); i++) {
+            Models.Track t = tracks.get(i);
+            if (t != null) trackArr.put(t.toJson());
+        }
+        prefs.edit()
+            .putString(KEY_ACCOUNT_TASTE_ARTISTS, arr.toString())
+            .putString(KEY_ACCOUNT_LIKED_TRACKS, trackArr.toString())
+            .apply();
+    }
+
+    private List<Models.Track> loadAccountLikedSampleTracks() {
+        List<Models.Track> out = new ArrayList<>();
+        String raw = prefs.getString(KEY_ACCOUNT_LIKED_TRACKS, "");
+        if (raw == null || raw.isEmpty()) return out;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj != null) out.add(Models.Track.fromJson(obj));
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
     private List<String> loadAccountTasteSeeds() {
@@ -1584,6 +1622,9 @@ final class MultiPlatformClient {
 
     void fetchHomeDiscovery(Callback<Models.HomeData> cb) {
         run(cb, () -> {
+            if (loadAccountTasteSeeds().isEmpty() || loadAccountLikedSampleTracks().isEmpty()) {
+                hydrateAccountLikedTasteSync();
+            }
             Future<List<Models.Playlist>> fRec = subExecutor.submit(this::fetchPersonalizedPlaylistsSync);
             Future<List<Models.Playlist>> fQqRec = subExecutor.submit(this::fetchQqRecommendedPlaylistsSync);
             Future<List<Models.Playlist>> fQsRec = subExecutor.submit(this::fetchQishuiRecommendedPlaylistsSync);
@@ -1595,8 +1636,14 @@ final class MultiPlatformClient {
             List<Models.Playlist> qsRec = safeFuture(fQsRec, Collections.emptyList(), 7);
             List<Models.Playlist> top = safeFuture(fTop, Collections.emptyList(), 7);
             List<Models.Track> news = safeFuture(fNew, Collections.emptyList(), 7);
+            if (news.isEmpty()) {
+                Models.HomeData cached = loadCachedHomeData();
+                if (cached != null && !cached.newSongs.isEmpty()) {
+                    news = cached.newSongs;
+                }
+            }
             Models.HomeData home = new Models.HomeData(rec, qqRec, qsRec, top, news);
-            if (!rec.isEmpty() || !qqRec.isEmpty() || !qsRec.isEmpty()) {
+            if (!rec.isEmpty() || !qqRec.isEmpty() || !qsRec.isEmpty() || !news.isEmpty()) {
                 saveCachedHomeData(home);
             }
             return home;
@@ -1724,7 +1771,9 @@ final class MultiPlatformClient {
         Collections.shuffle(personalized, rand);
         Collections.shuffle(pool, rand);
         List<Models.Playlist> merged = new ArrayList<>(personalized);
-        merged.addAll(pool);
+        if (merged.size() < 10) {
+            merged.addAll(pool);
+        }
         return merged.size() > 16 ? new ArrayList<>(merged.subList(0, 16)) : merged;
     }
 
@@ -1770,7 +1819,9 @@ final class MultiPlatformClient {
         List<Models.Playlist> merged = new ArrayList<>(pinned);
         merged.addAll(tasteOut);
         merged.addAll(officialCustom);
-        merged.addAll(discoverOut);
+        if (merged.size() < 10) {
+            merged.addAll(discoverOut);
+        }
         return merged.size() > 16 ? new ArrayList<>(merged.subList(0, 16)) : merged;
     }
 
@@ -1994,32 +2045,178 @@ final class MultiPlatformClient {
         return all.size() > 16 ? new ArrayList<>(all.subList(0, 16)) : all;
     }
 
-    private List<Models.Track> fetchPersonalizedNewSongsSync() throws Exception {
-        JSONObject res = postNetease(NETEASE_API + "/personalized/newsong", mapOf(
-            "limit", "24",
-            "areaId", "0",
-            "timestamp", String.valueOf(System.currentTimeMillis())
-        ), true).json;
-        JSONArray arr = res.optJSONArray("result");
-        List<Models.Track> out = new ArrayList<>();
-        if (arr == null) return out;
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject item = arr.optJSONObject(i);
-            if (item == null) continue;
-            JSONObject song = item.optJSONObject("song");
-            if (song != null) {
-                Models.Track parsed = Models.Track.fromNetease(song);
-                String pic = optCleanString(item, "picUrl");
-                if (!pic.isEmpty() && parsed.coverUrl.isEmpty()) {
-                    parsed = new Models.Track(
-                        parsed.id, parsed.platform, parsed.platformId, parsed.name, parsed.artist,
-                        parsed.album, pic + "?param=500y500", parsed.durationMs, parsed.fee, parsed.extraId, null
-                    );
+    private void hydrateAccountLikedTasteSync() {
+        List<Models.Track> collected = new ArrayList<>();
+        try {
+            if (neteaseCookie().contains("MUSIC_U=")) {
+                List<Models.Playlist> ncmPls = loadCachedNeteasePlaylists();
+                Models.Playlist liked = findLikedPlaylist(ncmPls);
+                if (liked != null && liked.id != null && !liked.id.isEmpty()) {
+                    JSONObject res = postNetease(NETEASE_API + "/v6/playlist/detail", mapOf(
+                        "id", liked.id,
+                        "n", "80",
+                        "s", "0",
+                        "timestamp", String.valueOf(System.currentTimeMillis())
+                    ), true).json;
+                    JSONObject pl = res.optJSONObject("playlist");
+                    if (pl != null) collected.addAll(parseNeteaseSongs(pl.optJSONArray("tracks")));
                 }
-                out.add(parsed);
+            }
+        } catch (Exception ignored) {
+        }
+        if (collected.isEmpty() && isQqLoggedIn()) {
+            try {
+                Models.Playlist liked = findLikedPlaylist(loadCachedQqPlaylists());
+                if (liked != null && liked.id != null && !liked.id.isEmpty()) {
+                    collected.addAll(fetchQqPlaylistTracksSync(liked.id));
+                }
+            } catch (Exception ignored) {
             }
         }
-        Collections.shuffle(out, new java.util.Random(System.currentTimeMillis()));
+        if (collected.isEmpty() && isQishuiLoggedIn()) {
+            try {
+                Models.Playlist liked = findLikedPlaylist(loadCachedQishuiPlaylists());
+                if (liked != null && liked.id != null && !liked.id.isEmpty()) {
+                    collected.addAll(fetchQishuiPlaylistTracksSync(liked.id));
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (!collected.isEmpty()) {
+            recordAccountTasteSeeds(collected);
+        }
+    }
+
+    private static Models.Playlist findLikedPlaylist(List<Models.Playlist> list) {
+        if (list == null || list.isEmpty()) return null;
+        for (Models.Playlist p : list) {
+            if (p != null && p.name != null && (p.name.contains("喜欢") || p.subtitle.contains("红心"))) {
+                return p;
+            }
+        }
+        return list.get(0);
+    }
+
+    private List<Models.Track> fetchNeteaseSimilarSongsSync(String songId) {
+        List<Models.Track> out = new ArrayList<>();
+        if (songId == null || songId.isEmpty()) return out;
+        try {
+            JSONObject res = postNetease(NETEASE_API + "/v1/discovery/simiSong", mapOf(
+                "songid", songId,
+                "limit", "8",
+                "offset", "0"
+            ), true).json;
+            out.addAll(parseNeteaseSongs(res.optJSONArray("songs")));
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private List<Models.Track> fetchPersonalizedNewSongsSync() throws Exception {
+        java.util.Random rand = new java.util.Random(System.currentTimeMillis() ^ 0x243F6A8885A308D3L);
+        List<Models.Track> out = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
+
+        // 1. Similar tracks directly seeded from the user's liked songs (NetEase collaborative filtering)
+        List<Models.Track> likedPool = new ArrayList<>(getLikedTracks());
+        likedPool.addAll(loadAccountLikedSampleTracks());
+        Set<String> likedIds = new HashSet<>();
+        for (Models.Track lt : likedPool) {
+            if (lt != null && lt.name != null) {
+                likedIds.add((lt.name + "|" + lt.artist).toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        if (!likedPool.isEmpty()) {
+            Collections.shuffle(likedPool, rand);
+            int simiTries = 0;
+            for (Models.Track seed : likedPool) {
+                if (seed != null && seed.platform == Models.Platform.NETEASE && seed.platformId != null && !seed.platformId.isEmpty()) {
+                    for (Models.Track simi : fetchNeteaseSimilarSongsSync(seed.platformId)) {
+                        String k = (simi.name + "|" + simi.artist).toLowerCase(java.util.Locale.ROOT);
+                        if (!likedIds.contains(k) && seenKeys.add(k)) out.add(simi);
+                    }
+                    if (++simiTries >= 2 || out.size() >= 10) break;
+                }
+            }
+        }
+
+        // 2. Real logged-in account personal feeds (NetEase Daily / Radar, QQ Guess, Qishui Feed)
+        if (neteaseCookie().contains("MUSIC_U=")) {
+            try {
+                for (Models.Track t : fetchDailyOrHotSongsSync()) {
+                    String k = (t.name + "|" + t.artist).toLowerCase(java.util.Locale.ROOT);
+                    if (seenKeys.add(k)) out.add(t);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (isQqLoggedIn()) {
+            for (Models.Track t : fetchQqGuessYouLikeSync()) {
+                String k = (t.name + "|" + t.artist).toLowerCase(java.util.Locale.ROOT);
+                if (seenKeys.add(k)) out.add(t);
+            }
+        }
+        if (isQishuiLoggedIn()) {
+            for (Models.Track t : fetchQishuiFeedTracksSync(Models.QishuiFeedMode.DEFAULT)) {
+                String k = (t.name + "|" + t.artist).toLowerCase(java.util.Locale.ROOT);
+                if (seenKeys.add(k)) out.add(t);
+            }
+        }
+
+        // 3. Supplement with tracks by the user's liked/recent favorite artists
+        if (out.size() < 9) {
+            List<String> seeds = extractTasteSeedArtists(rand);
+            for (int i = 0; i < Math.min(3, seeds.size()) && out.size() < 15; i++) {
+                String artist = seeds.get(i);
+                try {
+                    List<Models.Track> found = searchNeteaseSync(artist, 6);
+                    if (found.isEmpty()) found = searchQqSync(artist, 6);
+                    for (Models.Track t : found) {
+                        String k = (t.name + "|" + t.artist).toLowerCase(java.util.Locale.ROOT);
+                        if (seenKeys.add(k)) out.add(t);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        // 4. Only fall back to generic new songs / hot chart when user has no account feeds or history
+        if (out.isEmpty()) {
+            try {
+                JSONObject res = postNetease(NETEASE_API + "/personalized/newsong", mapOf(
+                    "limit", "24",
+                    "areaId", "0",
+                    "timestamp", String.valueOf(System.currentTimeMillis())
+                ), true).json;
+                JSONArray arr = res.optJSONArray("result");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject item = arr.optJSONObject(i);
+                        if (item == null) continue;
+                        JSONObject song = item.optJSONObject("song");
+                        if (song != null) {
+                            Models.Track parsed = Models.Track.fromNetease(song);
+                            String pic = optCleanString(item, "picUrl");
+                            if (!pic.isEmpty() && parsed.coverUrl.isEmpty()) {
+                                parsed = new Models.Track(
+                                    parsed.id, parsed.platform, parsed.platformId, parsed.name, parsed.artist,
+                                    parsed.album, pic + "?param=500y500", parsed.durationMs, parsed.fee, parsed.extraId, null
+                                );
+                            }
+                            out.add(parsed);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (out.isEmpty()) {
+            out.addAll(fetchQqToplistSync(26, 15));
+        }
+        if (out.isEmpty()) {
+            return out;
+        }
+        Collections.shuffle(out, rand);
         return out.size() > 15 ? new ArrayList<>(out.subList(0, 15)) : out;
     }
 

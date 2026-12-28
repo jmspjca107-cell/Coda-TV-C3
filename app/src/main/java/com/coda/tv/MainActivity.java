@@ -73,6 +73,8 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
 
     private long lastExitPressAt = 0;
     private boolean destroyed = false;
+    private int homeRetryCount = 0;
+    private int startupPlaybackRetryRemaining = 0;
 
     private Models.Track activeListeningTrack = null;
     private long activeTrackAccumulatedSec = 0L;
@@ -180,6 +182,7 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             resumeMs = 0L;
         }
         tvView.setQueueState(queue, queueIndex, playMode);
+        startupPlaybackRetryRemaining = 3;
         startPlayingQueueIndex(queueIndex, null, resumeMs);
         Models.StartupPage startupPage = client.getStartupPage();
         if (startupPage == Models.StartupPage.NOW_PLAYING
@@ -660,6 +663,7 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             @Override
             public void onSuccess(Models.ResolvedStream stream) {
                 if (destroyed || gen != playbackGeneration) return;
+                startupPlaybackRetryRemaining = 0;
                 audio.play(track, stream, resumePosMs);
                 tvView.updatePaletteFromTrack(track);
                 if (stream.isFallback) {
@@ -673,6 +677,16 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             @Override
             public void onError(String message) {
                 if (destroyed || gen != playbackGeneration) return;
+                if (startupPlaybackRetryRemaining > 0) {
+                    startupPlaybackRetryRemaining--;
+                    tvView.showToast("网络初始化中，正在重试播放：" + track.name);
+                    main.postDelayed(() -> {
+                        if (!destroyed && gen == playbackGeneration) {
+                            startPlayingQueueIndex(idx, forcedPlatform, resumePosMs);
+                        }
+                    }, 3_500L);
+                    return;
+                }
                 tvView.showToast("播放失败：" + message);
             }
         });
@@ -1101,6 +1115,14 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     }
 
     @Override
+    public void onToggleBootAutoStart() {
+        boolean next = !client.isBootAutoStartEnabled();
+        client.setBootAutoStartEnabled(next);
+        tvView.showToast("开机自启动：" + (next ? "已开启（开机自动打开并续播）" : "已关闭"));
+        tvView.invalidate();
+    }
+
+    @Override
     public void onCycleQuality() {
         Models.QualityTier next = client.getPreferredQuality().next();
         client.setPreferredQuality(next);
@@ -1118,6 +1140,8 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
 
     private void fetchFreshHomeDiscovery(boolean userInitiated) {
         if (userInitiated) {
+            homeRetryCount = 0;
+            tvView.setHomeDiscoverySettled(false);
             tvView.setStatusBanner("正在为你换一批三平台精选歌单...");
             tvView.showToast("正在刷新三平台推荐歌单...");
         }
@@ -1135,14 +1159,29 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
                 prefetchPlaylistCovers(value.qishuiRecommendedPlaylists);
                 prefetchPlaylistCovers(value.toplists);
                 prefetchTrackCovers(value.newSongs);
+                if (value.newSongs.isEmpty() && !userInitiated && homeRetryCount < 2) {
+                    homeRetryCount++;
+                    main.postDelayed(() -> {
+                        if (!destroyed) fetchFreshHomeDiscovery(false);
+                    }, 4_500L * homeRetryCount);
+                } else {
+                    tvView.setHomeDiscoverySettled(true);
+                }
             }
 
             @Override
             public void onError(String message) {
-                if (!destroyed) {
-                    tvView.setStatusBanner("离线模式 · 可播放本地音乐或手机传歌");
-                    if (userInitiated) tvView.showToast("刷新歌单失败，请检查网络连接");
+                if (destroyed) return;
+                if (!userInitiated && homeRetryCount < 2) {
+                    homeRetryCount++;
+                    main.postDelayed(() -> {
+                        if (!destroyed) fetchFreshHomeDiscovery(false);
+                    }, 4_500L * homeRetryCount);
+                    return;
                 }
+                tvView.setHomeDiscoverySettled(true);
+                tvView.setStatusBanner("离线模式 · 可播放本地音乐或手机传歌");
+                if (userInitiated) tvView.showToast("刷新歌单失败，请检查网络连接");
             }
         });
     }
