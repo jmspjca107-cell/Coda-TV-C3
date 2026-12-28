@@ -1,9 +1,9 @@
 {
-  "versionCode": 20102,
-  "versionName": "2.1.2",
-  "tag": "v2.1.2",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.1.2/Coda-TV-C3-2.1.2.apk",
-  "sha256": "d9973a36c783c5348f234dffd44d2628edafe1c9224e04f317b408e2fc796c42",
+  "versionCode": 20103,
+  "versionName": "2.1.3",
+  "tag": "v2.1.3",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.1.3/Coda-TV-C3-2.1.3.apk",
+  "sha256": "5128962ea4dc873aca225e1e7c963b18ca7ec08ef0c32d2a1d3c90380f78ae53",
   "sizeBytes": 5741694,
-  "notes": "1. 修复开机后「根据你的品味推荐单曲」长期卡在加载中以及开机网络未就绪时自动续播失败的问题\n2. 首页推荐歌单与推荐单曲改为严格优先同步你已登录账号的「我喜欢的音乐 / 红心」歌单，结合相似歌曲（simiSong）、每日推荐与猜你喜欢精准推荐\n3. 「音源与设置」新增「开机自启动」开关，支持开机自动拉起听屿并恢复上次播放\n4. 长按 ← / → 快进快退加速提升至 30 秒/秒，拖拽调节更干脆"
+  "notes": "1. 修复电视/投影仪播放过程中因系统音频焦点抢占或输出通道波动导致自动暂停的问题\n2. 遇到无版权、VIP 受限或链接失效的单曲时自动跳过并切换下一首，不再卡停\n3. 优化暂停后点击恢复播放的状态恢复逻辑"
 }

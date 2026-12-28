@@ -75,6 +75,7 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     private boolean destroyed = false;
     private int homeRetryCount = 0;
     private int startupPlaybackRetryRemaining = 0;
+    private int consecutiveSkipErrors = 0;
 
     private Models.Track activeListeningTrack = null;
     private long activeTrackAccumulatedSec = 0L;
@@ -687,6 +688,15 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
                     }, 3_500L);
                     return;
                 }
+                if (queue.size() > 1 && consecutiveSkipErrors < Math.min(5, queue.size() - 1)) {
+                    consecutiveSkipErrors++;
+                    tvView.showToast("无法播放「" + track.name + "」，自动切换下一首");
+                    main.postDelayed(() -> {
+                        if (!destroyed && gen == playbackGeneration) onNextTrack();
+                    }, 600L);
+                    return;
+                }
+                consecutiveSkipErrors = 0;
                 tvView.showToast("播放失败：" + message);
             }
         });
@@ -1270,7 +1280,12 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
 
     @Override
     public void onPlaybackChanged() {
-        if (!destroyed) tvView.invalidate();
+        if (!destroyed) {
+            if (audio != null && audio.isPlaying()) {
+                consecutiveSkipErrors = 0;
+            }
+            tvView.invalidate();
+        }
     }
 
     @Override
@@ -1296,6 +1311,16 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             startPlayingQueueIndex(queueIndex, Models.Platform.BILIBILI, audio.position());
             return;
         }
+        if (queue.size() > 1 && consecutiveSkipErrors < Math.min(5, queue.size() - 1)) {
+            consecutiveSkipErrors++;
+            int gen = playbackGeneration;
+            tvView.showToast("播放异常，自动切换下一首...");
+            main.postDelayed(() -> {
+                if (!destroyed && gen == playbackGeneration) onNextTrack();
+            }, 600L);
+            return;
+        }
+        consecutiveSkipErrors = 0;
         tvView.showToast("播放出错：" + message);
     }
 

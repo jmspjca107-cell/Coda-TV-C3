@@ -44,8 +44,8 @@ final class AudioEngine {
             .setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(), true)
-            .setHandleAudioBecomingNoisy(true)
+                .build(), false)
+            .setHandleAudioBecomingNoisy(false)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build();
 
@@ -121,8 +121,15 @@ final class AudioEngine {
     }
 
     void toggle() {
-        if (player.isPlaying()) player.pause();
-        else player.play();
+        if (player.isPlaying()) {
+            player.pause();
+        } else {
+            if (player.getPlaybackState() == Player.STATE_IDLE && currentTrack != null && currentStream != null) {
+                play(currentTrack, currentStream, position());
+                return;
+            }
+            player.play();
+        }
     }
 
     void pause() {
