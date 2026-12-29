@@ -1,9 +1,9 @@
 {
-  "versionCode": 20104,
-  "versionName": "2.1.4",
-  "tag": "v2.1.4",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.1.4/Coda-TV-C3-2.1.4.apk",
-  "sha256": "6a9bfbcdbbccc1f4fb24a6298a2f32490e6ad637e68e9590386b5eb6cc050711",
-  "sizeBytes": 5741750,
-  "notes": "1. 接入标准 Android 语音点歌与全局搜索协议（MEDIA_PLAY_FROM_SEARCH / ACTION_SEARCH / searchable），支持系统语音助手直接唤醒搜索并自动播放最佳匹配原唱\n2. 新增原生 MediaSession 系统媒体会话，支持系统语音或媒体按键直接控制播放、暂停、上一首、下一首与进度跳转"
+  "versionCode": 20105,
+  "versionName": "2.1.5",
+  "tag": "v2.1.5",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.1.5/Coda-TV-C3-2.1.5.apk",
+  "sha256": "dcd20796de47b592e3073a2cf107ba7f0d48f1736a5a028f46e05a84a4a51104",
+  "sizeBytes": 5745846,
+  "notes": "1. 「聚合搜索」页与虚拟键盘新增「🎙 语音点歌 / 语音搜歌」按钮，调用系统麦克风识别歌名并自动搜索播放最佳原唱（若系统裁剪原生语音识别则自动降级为语音输入框）\n2. 应用内任意页面支持遥控器语音/搜索键一键唤起语音点歌"
 }

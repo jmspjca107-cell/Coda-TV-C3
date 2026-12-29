@@ -18,6 +18,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.speech.RecognizerIntent;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends AppCompatActivity implements CodaTvView.Host, AudioEngine.Listener, LanCompanionServer.Listener {
     private static final int PICK_LOCAL_AUDIO = 6101;
+    private static final int REQUEST_VOICE_SEARCH = 6102;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService ioPool = Executors.newSingleThreadExecutor();
@@ -583,6 +585,20 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
                 onExecuteSearch(text, null);
             }
         });
+    }
+
+    @Override
+    public void onRequestVoiceSearch() {
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出歌名或歌手，说完自动搜索并播放");
+        try {
+            startActivityForResult(intent, REQUEST_VOICE_SEARCH);
+        } catch (Exception e) {
+            tvView.showToast("系统未提供独立语音识别，已打开语音输入框（可按遥控器语音键说话）");
+            onRequestSystemKeyboardSearch("");
+        }
     }
 
     @Override
@@ -1617,6 +1633,16 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_VOICE_SEARCH && resultCode == RESULT_OK && data != null) {
+            ArrayList<String> results = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (results != null && !results.isEmpty()) {
+                String spoken = results.get(0);
+                if (spoken != null && !spoken.trim().isEmpty()) {
+                    executeVoiceSearch(spoken.trim(), true);
+                }
+            }
+            return;
+        }
         if (requestCode == PICK_LOCAL_AUDIO && resultCode == RESULT_OK && data != null) {
             List<Uri> uris = new ArrayList<>();
             if (data.getClipData() != null) {

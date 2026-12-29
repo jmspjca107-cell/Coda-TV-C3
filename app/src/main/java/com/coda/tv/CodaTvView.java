@@ -45,6 +45,7 @@ final class CodaTvView extends View {
         void onStartPersonalFm();
         void onOpenHotSoaring();
         void onRequestSystemKeyboardSearch(String currentInput);
+        void onRequestVoiceSearch();
         void onQuerySuggestions(String input);
         void onExecuteSearch(String query, Models.Platform filter);
         void onPlayTrack(List<Models.Track> queue, int index);
@@ -126,7 +127,7 @@ final class CodaTvView extends View {
         {"O", "P", "Q", "R", "S", "T", "U"},
         {"V", "W", "X", "Y", "Z", "0", "1"},
         {"2", "3", "4", "5", "6", "7", "8"},
-        {"9", "空格", "退格", "清空", "系统键盘", "搜索", "关闭"}
+        {"9", "空格", "退格", "清空", "语音搜歌", "搜索", "关闭"}
     };
 
     private enum FocusZone {
@@ -2901,6 +2902,22 @@ final class CodaTvView extends View {
         setText(21, Typeface.BOLD, Color.WHITE, Paint.Align.LEFT);
         String hint = searchQuery.isEmpty() ? "⌕  按确认键打开 TV 拼音键盘搜歌" : ("⌕  " + searchQuery + "   （按确认键重新输入）");
         canvas.drawText(ellipsize(hint, 900), 372, 133, tp);
+        canvas.restore();
+
+        // Voice search pill right next to the search bar
+        boolean voiceFocused = focusZone == FocusZone.CONTENT && searchFocusArea == 3;
+        float vFt = focusTracker.get("svoice", voiceFocused);
+        float vPs = itemPressScale("svoice", frameNowMs);
+        canvas.save();
+        canvas.translate(1424f, 125f - 2.5f * vFt);
+        canvas.scale((1f + 0.03f * vFt) * vPs, (1f + 0.03f * vFt) * vPs);
+        canvas.translate(-1424f, -125f);
+        tmpRect.set(1300, 96, 1548, 154);
+        pFill.setColor(MotionKit.lerpColor(Color.rgb(24, 152, 108), Color.rgb(38, 122, 255), vFt));
+        canvas.drawRoundRect(tmpRect, 18, 18, pFill);
+        if (vFt > 0.02f) drawFocusRingAlpha(canvas, tmpRect, 18, vFt);
+        setText(20, Typeface.BOLD, Color.WHITE, Paint.Align.CENTER);
+        canvas.drawText("🎙 语音点歌", tmpRect.centerX(), 133, tp);
         canvas.restore();
 
         // Elastic Platform filter pills
@@ -6091,6 +6108,10 @@ final class CodaTvView extends View {
             host.onPrevTrack();
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || keyCode == KeyEvent.KEYCODE_SEARCH) {
+            host.onRequestVoiceSearch();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_MENU) {
             if (audio.currentTrack() != null) host.onRequestSourcePicker();
             else {
@@ -6828,6 +6849,10 @@ final class CodaTvView extends View {
                 moveFocusToSidebar();
                 return true;
             }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                searchFocusArea = 3;
+                return true;
+            }
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                 searchFocusArea = 1;
                 return true;
@@ -6835,6 +6860,19 @@ final class CodaTvView extends View {
             if (isConfirm(keyCode)) {
                 searchKeyboardOpen = true;
                 searchKbFocusPanel = 0;
+                return true;
+            }
+        } else if (searchFocusArea == 3) {
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                searchFocusArea = 0;
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                searchFocusArea = 1;
+                return true;
+            }
+            if (isConfirm(keyCode)) {
+                host.onRequestVoiceSearch();
                 return true;
             }
         } else if (searchFocusArea == 1) {
@@ -6930,8 +6968,8 @@ final class CodaTvView extends View {
                 } else if ("清空".equals(key)) {
                     searchDraft = "";
                     liveSuggestions.clear();
-                } else if ("系统键盘".equals(key)) {
-                    host.onRequestSystemKeyboardSearch(searchDraft);
+                } else if ("语音搜歌".equals(key)) {
+                    host.onRequestVoiceSearch();
                 } else if ("搜索".equals(key)) {
                     if (!searchDraft.trim().isEmpty()) {
                         host.onExecuteSearch(searchDraft.trim(), SEARCH_FILTERS[searchFilterIdx]);
