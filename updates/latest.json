@@ -1,9 +1,9 @@
 {
-  "versionCode": 20105,
-  "versionName": "2.1.5",
-  "tag": "v2.1.5",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.1.5/Coda-TV-C3-2.1.5.apk",
-  "sha256": "dcd20796de47b592e3073a2cf107ba7f0d48f1736a5a028f46e05a84a4a51104",
+  "versionCode": 20106,
+  "versionName": "2.1.6",
+  "tag": "v2.1.6",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.1.6/Coda-TV-C3-2.1.6.apk",
+  "sha256": "9a544692a675fc7b7abfd93cd69cae59115948f261557838d9e3fcebf5e1835a",
   "sizeBytes": 5745846,
-  "notes": "1. 「聚合搜索」页与虚拟键盘新增「🎙 语音点歌 / 语音搜歌」按钮，调用系统麦克风识别歌名并自动搜索播放最佳原唱（若系统裁剪原生语音识别则自动降级为语音输入框）\n2. 应用内任意页面支持遥控器语音/搜索键一键唤起语音点歌"
+  "notes": "1. 新增红心云端同步：在播放栏或详情页点赞/取消点赞歌曲时，自动将操作同步回对应已登录的网易云音乐（我喜欢的音乐）、QQ 音乐（我喜欢歌单）及汽水音乐（尽力同步）账号，并弹窗反馈同步结果"
 }

@@ -826,6 +826,21 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         boolean nowLiked = client.toggleLiked(cur);
         tvView.showToast(nowLiked ? "已加入我喜欢的音乐" : "已取消喜欢");
         tvView.invalidate();
+        client.syncCloudLike(cur, nowLiked, new MultiPlatformClient.Callback<String>() {
+            @Override
+            public void onSuccess(String msg) {
+                if (!destroyed && msg != null && !msg.isEmpty()) {
+                    tvView.showToast(msg);
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                if (!destroyed) {
+                    tvView.showToast((nowLiked ? "已本地收藏" : "已本地取消") + "（云端同步失败：" + message + "）");
+                }
+            }
+        });
     }
 
     @Override

@@ -1508,6 +1508,113 @@ final class MultiPlatformClient {
         return true;
     }
 
+    /**
+     * Syncs a like/unlike action back to the track's originating cloud platform
+     * (NetEase Cloud Music, QQ Music dirId=201 "我喜欢", or best-effort Qishui Music).
+     */
+    void syncCloudLike(Models.Track track, boolean like, Callback<String> cb) {
+        if (track == null || track.isLocal() || track.platformId == null || track.platformId.isEmpty()) {
+            if (cb != null) cb.onSuccess("");
+            return;
+        }
+        run(cb, () -> {
+            if (track.platform == Models.Platform.NETEASE) {
+                if (!neteaseCookie().contains("MUSIC_U=")) return "";
+                JSONObject res = postNetease(NETEASE_API + "/radio/like", mapOf(
+                    "alg", "itembased",
+                    "trackId", track.platformId,
+                    "like", like ? "true" : "false",
+                    "time", "3",
+                    "timestamp", String.valueOf(System.currentTimeMillis())
+                ), true).json;
+                int code = res.optInt("code", -1);
+                if (code == 200) {
+                    return like ? "已同步至网易云「我喜欢的音乐」" : "已从网易云「我喜欢的音乐」移除";
+                }
+                throw new Exception("网易云返回码 " + code);
+            }
+            if (track.platform == Models.Platform.QQ) {
+                if (!isQqLoggedIn()) return "";
+                long songId = resolveQqNumericSongIdSync(track.platformId);
+                if (songId <= 0L) {
+                    throw new Exception("无法解析 QQ 歌曲 ID");
+                }
+                JSONObject songItem = new JSONObject()
+                    .put("songId", songId)
+                    .put("songType", 0);
+                JSONObject param = new JSONObject()
+                    .put("dirId", 201)
+                    .put("v_songInfo", new JSONArray().put(songItem));
+                JSONObject comm = new JSONObject()
+                    .put("ct", 24)
+                    .put("cv", 0)
+                    .put("uin", getQqUin())
+                    .put("g_tk", computeQqGtk(getQqMusicKey()));
+                JSONObject payload = new JSONObject()
+                    .put("comm", comm)
+                    .put("req", new JSONObject()
+                        .put("module", "music.musicasset.PlaylistBaseWrite")
+                        .put("method", like ? "AddSonglist" : "DelSonglist")
+                        .put("param", param));
+                Map<String, String> headers = mapOf("Referer", "https://y.qq.com/", "Cookie", qqCookieHeader());
+                JSONObject res = postJson(QQ_MUSICU, payload.toString(), headers);
+                JSONObject req = res.optJSONObject("req");
+                int code = req != null ? req.optInt("code", -1) : res.optInt("code", -1);
+                if (code == 0) {
+                    return like ? "已同步至 QQ 音乐「我喜欢」" : "已从 QQ 音乐「我喜欢」移除";
+                }
+                throw new Exception("QQ 音乐返回码 " + code);
+            }
+            if (track.platform == Models.Platform.QISHUI) {
+                if (!isQishuiLoggedIn()) return "";
+                String url = "https://api.qishui.com/luna/me/collect?" + qishuiMobileQuery();
+                JSONObject body = new JSONObject()
+                    .put("entity_id", track.platformId)
+                    .put("entity_type", "track")
+                    .put("action", like ? "collect" : "cancel_collect");
+                JSONObject res = postJson(url, body.toString(), qishuiMobileHeaders(true));
+                int sc = res.optInt("status_code", -1);
+                if (sc == 0) {
+                    return like ? "已同步至汽水音乐收藏" : "已从汽水音乐取消收藏";
+                }
+                throw new Exception("汽水接口未放行（code=" + sc + "）");
+            }
+            return "";
+        });
+    }
+
+    private long resolveQqNumericSongIdSync(String songMid) {
+        long direct = parseLongSafe(songMid);
+        if (direct > 0L) return direct;
+        try {
+            JSONObject payload = new JSONObject()
+                .put("comm", new JSONObject().put("ct", 24).put("cv", 0).put("uin", isQqLoggedIn() ? getQqUin() : "0"))
+                .put("req", new JSONObject()
+                    .put("module", "music.pf_song_detail_svr")
+                    .put("method", "get_song_detail_yqq")
+                    .put("param", new JSONObject().put("song_mid", songMid)));
+            Map<String, String> headers = mapOf("Referer", "https://y.qq.com/");
+            if (isQqLoggedIn()) headers.put("Cookie", qqCookieHeader());
+            JSONObject res = postJson(QQ_MUSICU, payload.toString(), headers);
+            JSONObject req = res.optJSONObject("req");
+            JSONObject data = req == null ? null : req.optJSONObject("data");
+            JSONObject trackInfo = data == null ? null : data.optJSONObject("track_info");
+            return trackInfo == null ? 0L : trackInfo.optLong("id", 0L);
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    private static long computeQqGtk(String skey) {
+        long hash = 5381L;
+        if (skey != null) {
+            for (int i = 0; i < skey.length(); i++) {
+                hash += (hash << 5) + skey.charAt(i);
+            }
+        }
+        return hash & 0x7fffffffL;
+    }
+
     List<Models.Track> getRecentTracks() {
         return readTrackList(KEY_RECENT_TRACKS);
     }
