@@ -1,17 +1,22 @@
 package com.coda.tv;
 
 import android.app.AlertDialog;
+import android.app.SearchManager;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.media.MediaMetadata;
 import android.media.MediaMetadataRetriever;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -51,6 +56,8 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     private FrameLayout rootLayout;
     private QishuiPassportSession qishuiSession;
     private LanCompanionServer lanServer;
+    private MediaSession mediaSession;
+    private boolean launchedWithVoiceSearch = false;
 
     private int queueIndex = -1;
     private Models.PlayMode playMode = Models.PlayMode.SEQUENCE;
@@ -156,8 +163,13 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         });
         tvView.requestFocus();
 
+        initMediaSession();
+        launchedWithVoiceSearch = hasVoiceOrSearchIntent(getIntent());
         startLanCompanion();
         bootstrapInitialContent();
+        if (launchedWithVoiceSearch) {
+            handleIncomingVoiceOrSearchIntent(getIntent());
+        }
         main.postDelayed(periodicStateSaver, 10_000L);
         main.postDelayed(listeningStatsTicker, 5_000L);
         main.postDelayed(() -> {
@@ -304,7 +316,9 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             }
         });
 
-        restoreAndAutoPlayLastSession();
+        if (!launchedWithVoiceSearch) {
+            restoreAndAutoPlayLastSession();
+        }
     }
 
     private void prefetchPlaylistCovers(List<Models.Playlist> playlists) {
@@ -1284,6 +1298,7 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
             if (audio != null && audio.isPlaying()) {
                 consecutiveSkipErrors = 0;
             }
+            syncMediaSessionState();
             tvView.invalidate();
         }
     }
@@ -1759,6 +1774,184 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingVoiceOrSearchIntent(intent);
+    }
+
+    private void initMediaSession() {
+        try {
+            mediaSession = new MediaSession(this, "CodaTvMediaSession");
+            mediaSession.setFlags(
+                MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
+            );
+            mediaSession.setCallback(new MediaSession.Callback() {
+                @Override
+                public void onPlay() {
+                    if (destroyed) return;
+                    if (audio.currentTrack() == null) {
+                        if (!queue.isEmpty()) startPlayingQueueIndex(Math.max(0, queueIndex), null, 0);
+                        else onStartPersonalFm();
+                    } else if (!audio.isPlaying()) {
+                        audio.toggle();
+                    }
+                    syncMediaSessionState();
+                }
+
+                @Override
+                public void onPause() {
+                    if (destroyed) return;
+                    audio.pause();
+                    syncMediaSessionState();
+                }
+
+                @Override
+                public void onSkipToNext() {
+                    if (!destroyed) onNextTrack();
+                }
+
+                @Override
+                public void onSkipToPrevious() {
+                    if (!destroyed) onPrevTrack();
+                }
+
+                @Override
+                public void onSeekTo(long pos) {
+                    if (!destroyed) {
+                        audio.seekTo(pos);
+                        syncMediaSessionState();
+                    }
+                }
+
+                @Override
+                public void onPlayFromSearch(String query, Bundle extras) {
+                    if (destroyed) return;
+                    String q = extractQueryFromBundle(query, extras);
+                    if (!q.isEmpty()) {
+                        executeVoiceSearch(q, true);
+                    } else if (audio.currentTrack() == null) {
+                        onStartPersonalFm();
+                    } else if (!audio.isPlaying()) {
+                        audio.toggle();
+                    }
+                }
+            });
+            mediaSession.setActive(true);
+            syncMediaSessionState();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void syncMediaSessionState() {
+        if (mediaSession == null || audio == null) return;
+        try {
+            long actions = PlaybackState.ACTION_PLAY
+                | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_PLAY_PAUSE
+                | PlaybackState.ACTION_SKIP_TO_NEXT
+                | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                | PlaybackState.ACTION_SEEK_TO
+                | PlaybackState.ACTION_PLAY_FROM_SEARCH;
+            int state = audio.isPlaying()
+                ? PlaybackState.STATE_PLAYING
+                : (audio.isBuffering() ? PlaybackState.STATE_BUFFERING
+                    : (audio.currentTrack() != null ? PlaybackState.STATE_PAUSED : PlaybackState.STATE_STOPPED));
+            mediaSession.setPlaybackState(new PlaybackState.Builder()
+                .setActions(actions)
+                .setState(state, audio.position(), audio.isPlaying() ? 1.0f : 0f)
+                .build());
+            Models.Track cur = audio.currentTrack();
+            if (cur != null) {
+                mediaSession.setMetadata(new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, cur.name)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, cur.artist)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, cur.album)
+                    .putLong(MediaMetadata.METADATA_KEY_DURATION, audio.duration())
+                    .build());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean hasVoiceOrSearchIntent(Intent intent) {
+        if (intent == null || intent.getAction() == null) return false;
+        String action = intent.getAction();
+        return MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH.equals(action)
+            || Intent.ACTION_SEARCH.equals(action)
+            || "com.google.android.gms.actions.SEARCH_ACTION".equals(action);
+    }
+
+    private static String extractQueryFromBundle(String rawQuery, Bundle extras) {
+        String q = rawQuery == null ? "" : rawQuery.trim();
+        if (!q.isEmpty()) return q;
+        if (extras == null) return "";
+        String sq = extras.getString(SearchManager.QUERY);
+        if (sq != null && !sq.trim().isEmpty()) return sq.trim();
+        String title = extras.getString(MediaStore.EXTRA_MEDIA_TITLE);
+        String artist = extras.getString(MediaStore.EXTRA_MEDIA_ARTIST);
+        String album = extras.getString(MediaStore.EXTRA_MEDIA_ALBUM);
+        StringBuilder sb = new StringBuilder();
+        if (artist != null && !artist.trim().isEmpty()) sb.append(artist.trim());
+        if (title != null && !title.trim().isEmpty()) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(title.trim());
+        } else if (album != null && !album.trim().isEmpty()) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(album.trim());
+        }
+        if (sb.length() > 0) return sb.toString();
+        String generic = extras.getString("query");
+        return generic == null ? "" : generic.trim();
+    }
+
+    private void handleIncomingVoiceOrSearchIntent(Intent intent) {
+        if (!hasVoiceOrSearchIntent(intent)) return;
+        String action = intent.getAction();
+        boolean autoPlay = MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH.equals(action);
+        String q = extractQueryFromBundle(intent.getStringExtra(SearchManager.QUERY), intent.getExtras());
+        if (q.isEmpty()) {
+            if (autoPlay) {
+                if (audio.currentTrack() == null) onStartPersonalFm();
+                else if (!audio.isPlaying()) audio.toggle();
+            }
+            return;
+        }
+        executeVoiceSearch(q, autoPlay);
+    }
+
+    private void executeVoiceSearch(String query, boolean autoPlay) {
+        String q = query == null ? "" : query.trim();
+        if (q.isEmpty()) return;
+        tvView.openSearchWithQuery(q);
+        tvView.setSearchState(q, true, null);
+        tvView.showToast((autoPlay ? "语音点歌：「" : "语音搜索：「") + q + "」");
+        client.searchAggregate(q, null, new MultiPlatformClient.Callback<List<Models.Track>>() {
+            @Override
+            public void onSuccess(List<Models.Track> value) {
+                if (destroyed) return;
+                tvView.setSearchState(q, false, value);
+                prefetchTrackCovers(value);
+                if (autoPlay && value != null && !value.isEmpty()) {
+                    onPlayTrack(value, 0);
+                } else {
+                    tvView.showToast(value == null || value.isEmpty()
+                        ? ("未找到「" + q + "」相关歌曲")
+                        : ("找到 " + value.size() + " 首相关歌曲"));
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                if (!destroyed) {
+                    tvView.setSearchState(q, false, new ArrayList<>());
+                    tvView.showToast("语音搜索失败：" + message);
+                }
+            }
+        });
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         hideSystemUi();
@@ -1798,6 +1991,11 @@ public class MainActivity extends AppCompatActivity implements CodaTvView.Host, 
         loginGeneration++;
         if (qishuiSession != null) qishuiSession.destroy();
         if (lanServer != null) lanServer.stop();
+        if (mediaSession != null) {
+            mediaSession.setActive(false);
+            mediaSession.release();
+            mediaSession = null;
+        }
         if (audio != null) audio.release();
         if (client != null) client.shutdown();
         updateCancelFlag.set(true);

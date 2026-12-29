@@ -1,9 +1,9 @@
 {
-  "versionCode": 20103,
-  "versionName": "2.1.3",
-  "tag": "v2.1.3",
-  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.1.3/Coda-TV-C3-2.1.3.apk",
-  "sha256": "5128962ea4dc873aca225e1e7c963b18ca7ec08ef0c32d2a1d3c90380f78ae53",
-  "sizeBytes": 5741694,
-  "notes": "1. 修复电视/投影仪播放过程中因系统音频焦点抢占或输出通道波动导致自动暂停的问题\n2. 遇到无版权、VIP 受限或链接失效的单曲时自动跳过并切换下一首，不再卡停\n3. 优化暂停后点击恢复播放的状态恢复逻辑"
+  "versionCode": 20104,
+  "versionName": "2.1.4",
+  "tag": "v2.1.4",
+  "apkUrl": "https://github.com/jmspjca107-cell/Coda-TV-C3/releases/download/v2.1.4/Coda-TV-C3-2.1.4.apk",
+  "sha256": "6a9bfbcdbbccc1f4fb24a6298a2f32490e6ad637e68e9590386b5eb6cc050711",
+  "sizeBytes": 5741750,
+  "notes": "1. 接入标准 Android 语音点歌与全局搜索协议（MEDIA_PLAY_FROM_SEARCH / ACTION_SEARCH / searchable），支持系统语音助手直接唤醒搜索并自动播放最佳匹配原唱\n2. 新增原生 MediaSession 系统媒体会话，支持系统语音或媒体按键直接控制播放、暂停、上一首、下一首与进度跳转"
 }
